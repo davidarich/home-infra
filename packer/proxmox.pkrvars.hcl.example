@@ -1,0 +1,13 @@
+# Copy to proxmox.pkrvars.hcl (git-ignored) and fill in, or use PROXMOX_URL / PROXMOX_USERNAME / PROXMOX_TOKEN env vars.
+# Shared by every OS build:  packer build -var-file=../proxmox.pkrvars.hcl .
+#
+# Note: unlike tofu/, the token is split – username is the token ID, token is only the secret.
+proxmox_url                      = "https://pve.example.lan:8006/api2/json"
+proxmox_username                 = "terraform@pve!provider"
+proxmox_token                    = "00000000-0000-0000-0000-000000000000"
+proxmox_insecure_skip_tls_verify = true
+
+proxmox_node     = "pve"
+storage_pool     = "local-lvm"
+iso_storage_pool = "local"
+network_bridge   = "vmbr0"

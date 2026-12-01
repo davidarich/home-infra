@@ -1,0 +1,7 @@
+# Entry-point playbook. Import other playbooks or apply roles here.
+- name: Verify connectivity
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ping hosts
+      ansible.builtin.ping:

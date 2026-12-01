@@ -1,0 +1,43 @@
+# Local .terraform directories
+.terraform/
+
+# State files
+*.tfstate
+*.tfstate.*
+
+# Crash logs
+crash.log
+crash.*.log
+
+# Variable files (may contain secrets)
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+
+# Override files
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Plan output
+*.tfplan
+tfplan
+
+# CLI config
+.terraformrc
+terraform.rc
+
+# NOTE: .terraform.lock.hcl should be committed.
+
+# --- Ansible ---
+*.retry
+ansible/collections/
+.vault_pass*
+vault_pass*
+
+# --- Packer ---
+packer_cache/
+*.pkrvars.hcl
+!*.pkrvars.hcl.example
+packer-manifest.json

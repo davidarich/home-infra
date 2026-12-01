@@ -1,0 +1,2 @@
+# Variables applied to every host.
+ansible_user: root

@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored) and fill in, or use PROXMOX_VE_* env vars instead.
+proxmox_endpoint  = "https://pve.example.lan:8006/"
+proxmox_api_token = "terraform@pve!provider=00000000-0000-0000-0000-000000000000"
+proxmox_insecure  = true
