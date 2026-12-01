@@ -103,7 +103,7 @@ variable "debian_mirror" {
 variable "build_password" {
   description = "Password of the temporary 'packer' user used for SSH during the build. Locked before templating."
   type        = string
-  default     = "packer"
+  default     = null
   sensitive   = true
 }
 

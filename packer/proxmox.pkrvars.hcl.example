@@ -1,5 +1,5 @@
 # Copy to proxmox.pkrvars.hcl (git-ignored) and fill in, or use PROXMOX_URL / PROXMOX_USERNAME / PROXMOX_TOKEN env vars.
-# Shared by every OS build:  packer build -var-file=../proxmox.pkrvars.hcl .
+# Shared by every OS build:  packer build -var-file ../proxmox.pkrvars.hcl .
 #
 # Note: unlike tofu/, the token is split – username is the token ID, token is only the secret.
 proxmox_url                      = "https://pve.example.lan:8006/api2/json"
@@ -11,3 +11,10 @@ proxmox_node     = "pve"
 storage_pool     = "local-lvm"
 iso_storage_pool = "local"
 network_bridge   = "vmbr0"
+
+build_password = "packer"
+
+# Host adapter whose IP is advertised to the installer for fetching preseed.cfg.
+# Without it the plugin uses the FIRST IPv4 address it finds, which can be a disconnected
+# adapter's 169.254.x.x address. Windows: adapter name from Get-NetAdapter; Linux: e.g. eth0.
+# http_interface = "Ethernet"

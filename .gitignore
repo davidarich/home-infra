@@ -40,4 +40,4 @@ vault_pass*
 packer_cache/
 *.pkrvars.hcl
 !*.pkrvars.hcl.example
-packer-manifest.json
+packer-manifest.json*

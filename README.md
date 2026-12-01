@@ -230,19 +230,27 @@ Run from inside the OS folder (same commands in PowerShell and bash):
 ```sh
 cd packer/debian-13
 packer init .
-packer validate -var-file=../proxmox.pkrvars.hcl .
-packer build    -var-file=../proxmox.pkrvars.hcl .
+packer validate -var-file ../proxmox.pkrvars.hcl .
+packer build    -var-file ../proxmox.pkrvars.hcl .
 ```
 
-If you use env vars instead of the vars file, leave out `-var-file=...`.
+Keep a space between `-var-file` and the path. Windows PowerShell 5.1 splits an unquoted argument like
+`-var-file=../proxmox.pkrvars.hcl` at the `.`, so Packer just prints its usage text. Quoting the whole argument
+(`"-var-file=../proxmox.pkrvars.hcl"`) also works.
+
+If you use env vars instead of the vars file, leave out `-var-file ...` and pass the build password directly, e.g.
+`-var build_password=...`, or set `PKR_VAR_build_password`. It has no default.
 
 Notes:
 
 - **Firewall:** the build VM fetches `preseed.cfg` from an HTTP server Packer runs on your machine (ports 8800–8810).
   Open those ports as described in [Platform setup](#platform-setup).
-- **Wrong IP advertised:** Packer advertises the IP of one of your interfaces. On machines with several adapters
-  (Windows with WSL/Hyper-V/VPN adapters, Linux with Docker or libvirt bridges) it may pick one the VM can't reach.
-  Pass the right one, e.g. `-var http_interface="Ethernet"` (Windows) or `-var http_interface=eth0` (Linux).
+- **Wrong IP advertised:** without `http_interface`, the Proxmox plugin advertises the *first* IPv4 address it finds.
+  On machines with several adapters (a disconnected NIC with a `169.254.x.x` address, WSL/Hyper-V/VPN adapters,
+  Docker or libvirt bridges) that may be one the VM can't reach. The symptom is the installer stuck on a blue screen,
+  with its log (Alt+F4 in the console) ending at `Menu item 'network-preseed' selected`, while Packer keeps
+  waiting for SSH. Set `http_interface` in `proxmox.pkrvars.hcl`, e.g. `"Ethernet"` (Windows, see `Get-NetAdapter`) or
+  `"eth0"` (Linux).
 - **Rebuilding:** the build fails if VM ID 9000 already exists. Delete the old template first (or build with
   `-var vm_id=...`).
 - **Debian point releases:** when a new one ships, the pinned ISO moves to the archive. Bump `debian_version`.
