@@ -1,0 +1,6 @@
+# cert-manager for k8s-c01: the shared platform base plus this cluster's CA and issuers.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/cert-manager
+  - cluster-ca.yaml

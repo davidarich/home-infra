@@ -1,0 +1,14 @@
+# Zot for k8s-c01: the shared platform base plus this cluster's address, certificate and push password.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zot
+resources:
+  - ../../../../platform/zot
+  - certificate.yaml
+  - htpasswd-sealedsecret.yaml
+patches:
+  - path: service-patch.yaml
+configMapGenerator:
+  - name: node-ca-sync
+    literals:
+      - REGISTRY_HOST=192.168.1.209

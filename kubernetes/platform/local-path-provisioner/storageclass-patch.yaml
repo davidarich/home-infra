@@ -1,0 +1,8 @@
+# Make local-path the default StorageClass (PVCs without storageClassName use it).
+# reclaimPolicy stays Delete (upstream default): deleting a PVC deletes its data on the node.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: local-path
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"

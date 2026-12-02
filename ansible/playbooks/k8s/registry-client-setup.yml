@@ -1,0 +1,123 @@
+---
+# Set up the jumpbox to push to the in-cluster registry (Zot at https://192.168.1.209). Run on the jumpbox after
+# Argo CD has deployed Zot and its SealedSecret is committed (registry-seal-password.yml), from ansible/:
+#   ansible-playbook playbooks/k8s/registry-client-setup.yml
+#
+# 1. Reads the cluster CA from the zot-tls Secret (issued by cert-manager) and saves it to
+#    ansible/inventory/credentials/registry-<cluster>/ca.crt - also the file to copy to PCs (see README).
+# 2. Trusts it system-wide on the jumpbox, installs podman + skopeo, waits for the registry and logs podman in.
+# Safe to re-run.
+
+- name: Registry client setup (jumpbox)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    registry_address: 192.168.1.209
+    registry_user: admin
+    registry_dir: "{{ (playbook_dir ~ '/../../inventory/credentials/registry-' ~ cluster) | realpath }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    kubectl: "{{ artifacts_dir }}/kubectl"
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check that the push password exists (run registry-seal-password.yml first)
+      ansible.builtin.stat:
+        path: "{{ registry_dir }}/push-password.txt"
+      register: client_password
+      failed_when: not client_password.stat.exists
+
+    - name: Wait for cert-manager to issue the registry certificate
+      ansible.builtin.command:
+        argv: ["{{ kubectl }}", -n, zot, get, secret, zot-tls, -o, 'jsonpath={.data.ca\.crt}']
+      register: client_ca_b64
+      changed_when: false
+      until: client_ca_b64.rc == 0 and client_ca_b64.stdout | length > 0
+      retries: 30
+      delay: 10
+
+    - name: Save the cluster CA
+      ansible.builtin.copy:
+        content: "{{ client_ca_b64.stdout | b64decode }}"
+        dest: "{{ registry_dir }}/ca.crt"
+        mode: "0644"
+
+    - name: Trust the cluster CA system-wide
+      ansible.builtin.copy:
+        src: "{{ registry_dir }}/ca.crt"
+        dest: /usr/local/share/ca-certificates/home-infra-{{ cluster }}-ca.crt
+        mode: "0644"
+      become: true
+      register: client_ca_trust
+
+    - name: Update the CA store
+      ansible.builtin.command: update-ca-certificates
+      become: true
+      when: client_ca_trust is changed
+
+    - name: Install podman and skopeo
+      ansible.builtin.apt:
+        name: [podman, skopeo]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      become: true
+
+    - name: Wait for the zot-htpasswd Secret (from the committed SealedSecret)
+      ansible.builtin.command: >-
+        {{ kubectl }} -n zot get secret zot-htpasswd -o jsonpath={.data.htpasswd}
+      register: client_htpasswd
+      changed_when: false
+      until: client_htpasswd.rc == 0 and client_htpasswd.stdout | length > 0
+      retries: 30
+      delay: 10
+      no_log: true
+
+    # Zot crash-loops while zot-htpasswd is missing or empty; the kubelet's back-off can delay its restart by
+    # minutes once the Secret exists, so restart it right away if it isn't ready.
+    - name: Check whether Zot is ready
+      ansible.builtin.command: >-
+        {{ kubectl }} -n zot get statefulset zot -o jsonpath={.status.readyReplicas}
+      register: client_zot_ready
+      changed_when: false
+      failed_when: false
+
+    - name: Restart Zot if it isn't ready
+      ansible.builtin.command: "{{ kubectl }} -n zot rollout restart statefulset/zot"
+      when: client_zot_ready.stdout | default('') != '1'
+
+    - name: Wait for https://{{ registry_address }}/v2/ (with certificate validation)
+      ansible.builtin.uri:
+        url: https://{{ registry_address }}/v2/
+        validate_certs: true # proves the cluster CA is trusted
+        status_code: 200
+      register: client_ping
+      until: client_ping.status == 200
+      retries: 60
+      delay: 10
+
+    # Stored in ~/.config/containers/auth.json (persistent), which podman and skopeo read by default.
+    - name: Log podman in to the registry
+      ansible.builtin.command:
+        argv:
+          - podman
+          - login
+          - --authfile
+          - "{{ lookup('env', 'HOME') }}/.config/containers/auth.json"
+          - --username
+          - "{{ registry_user }}"
+          - --password-stdin
+          - "{{ registry_address }}"
+        stdin: "{{ lookup('ansible.builtin.file', registry_dir ~ '/push-password.txt') }}"
+      changed_when: false
+      no_log: true
+
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "Registry:  https://{{ registry_address }}   (UI at the same address)"
+          - "Push user: {{ registry_user }}, password in {{ registry_dir }}/push-password.txt"
+          - "CA:        {{ registry_dir }}/ca.crt   (copy it to PCs - see README)"
+          - "Push:      podman build -t {{ registry_address }}/hello:1.0 . && podman push {{ registry_address }}/hello:1.0"
+          - "Use:       image: {{ registry_address }}/hello:1.0   (anonymous pull, no imagePullSecrets)"

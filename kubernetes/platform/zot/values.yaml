@@ -1,0 +1,93 @@
+# Zot values shared by every cluster (chart zot 0.1.136, Zot v2.1.23).
+
+# StatefulSet with a persistent volume for the registry data (/var/lib/registry).
+persistence: true
+pvc:
+  create: true
+  storage: 30Gi
+  storageClassName: local-path
+
+# LoadBalancer on 443 (-> container port 5000). The fixed IP is requested per cluster (service patch).
+service:
+  type: LoadBalancer
+  port: 443
+
+# Zot terminates TLS itself, so the probes must use HTTPS (the kubelet doesn't verify the certificate).
+httpGet:
+  scheme: HTTPS
+  port: 5000
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+
+# Secrets provided by the cluster overlay (see kustomization.yaml). Zot reloads the TLS files when they change,
+# so certificate renewals need no restart.
+externalSecrets:
+  - secretName: zot-tls # tls.crt, tls.key (server certificate), ca.crt (issuing CA)
+    mountPath: /etc/zot-tls
+  - secretName: zot-htpasswd # htpasswd (bcrypt), user "admin"
+    mountPath: /etc/zot-auth
+
+# config.json is mounted from a ConfigMap at /etc/zot.
+mountConfig: true
+configFiles:
+  config.json: |-
+    {
+      "distSpecVersion": "1.1.1",
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "dedupe": true,
+        "gc": true,
+        "gcDelay": "1h",
+        "gcInterval": "1h",
+        "retention": {
+          "dryRun": false,
+          "delay": "24h",
+          "policies": [
+            {
+              "repositories": ["**"],
+              "deleteReferrers": true,
+              "deleteUntagged": true,
+              "keepTags": [{ "mostRecentlyPushedCount": 10 }]
+            }
+          ]
+        }
+      },
+      "http": {
+        "address": "0.0.0.0",
+        "port": "5000",
+        "realm": "zot",
+        "tls": {
+          "cert": "/etc/zot-tls/tls.crt",
+          "key": "/etc/zot-tls/tls.key"
+        },
+        "auth": {
+          "htpasswd": { "path": "/etc/zot-auth/htpasswd" },
+          "failDelay": 5
+        },
+        "accessControl": {
+          "repositories": {
+            "**": {
+              "anonymousPolicy": ["read"],
+              "policies": [
+                { "users": ["admin"], "actions": ["read", "create", "update", "delete"] }
+              ]
+            }
+          },
+          "adminPolicy": {
+            "users": ["admin"],
+            "actions": ["read", "create", "update", "delete"]
+          }
+        }
+      },
+      "log": { "level": "info" },
+      "extensions": {
+        "search": { "enable": true },
+        "ui": { "enable": true },
+        "scrub": { "enable": true, "interval": "24h" }
+      }
+    }

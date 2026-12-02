@@ -1,0 +1,11 @@
+# Fixed ingress address 192.168.1.205 from MetalLB pool "traefik" (auto_assign: false), defined in
+# ansible/inventory/group_vars/k8s_c01.yml. Requesting the exact IP (rather than the pool) is valid under
+# both the old single pool and the split pools, so Traefik keeps .205 while the pools change.
+apiVersion: v1
+kind: Service
+metadata:
+  name: traefik
+  # Required: Helm renders the Service with an explicit namespace.
+  namespace: traefik
+  annotations:
+    metallb.universe.tf/loadBalancerIPs: 192.168.1.205

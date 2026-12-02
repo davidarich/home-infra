@@ -49,20 +49,21 @@ home-infra/
 │   │       ├── all.yml           # Variables for all hosts
 │   │       ├── proxmox.yml       # Variables for the Proxmox hosts
 │   │       ├── k8s_cluster/      # Kubespray settings for all clusters (k8s-cluster.yml, addons.yml)
-│   │       └── k8s_c01.yml       # Per-cluster settings: API VIP, MetalLB pool
+│   │       └── k8s_c01.yml       # Per-cluster settings: API VIP, MetalLB pools, registry trust
 │   ├── playbooks/
 │   │   ├── site.yml              # Connectivity check
-│   │   └── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
-│   │                             #   etcd-backup, argocd-bootstrap
+│   │   ├── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
+│   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup
+│   │   └── maintenance/          # grow-root-fs
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
 └── kubernetes/                   # GitOps (Argo CD)
-    ├── platform/                 # Reusable bases, defaults only: argocd/, traefik/
+    ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, sealed-secrets, local-path-provisioner, zot
     └── clusters/
         └── k8s-c01/
             ├── root.yaml         # App of apps (applied once by argocd-bootstrap.yml)
             ├── apps/             # One Argo CD Application per component
-            └── platform/         # This cluster's overlays of kubernetes/platform/*: argocd/, traefik/
+            └── platform/         # This cluster's overlays of kubernetes/platform/*
 ```
 
 ## Requirements
@@ -218,10 +219,12 @@ VMs are full clones of the Packer template (`template_vm_id`, default 9000). The
 ```hcl
 vms = {
   "k8s-c01-n01" = { vm_id = 201, control_plane = true, worker = false } # control plane + etcd only
-  "k8s-c01-n02" = { vm_id = 202 }                                       # worker
-  "k8s-c01-n03" = { vm_id = 203 }                                       # worker
+  "k8s-c01-n02" = { vm_id = 202, disk_gb = 60 }                         # worker
+  "k8s-c01-n03" = { vm_id = 203, disk_gb = 60 }                         # worker
 }
 ```
+
+The workers have 60 GB disks for container images and local-path volumes (e.g. the registry).
 
 Conventions (enforced by variable validation):
 
@@ -264,6 +267,14 @@ On Windows, restrict the private key to your user so OpenSSH accepts it:
 icacls keys\ansible_ed25519 /inheritance:r /grant:r "$($env:USERNAME):F"
 ```
 
+**Growing a disk:** raise `disk_gb`, `tofu plan`/`apply` (Proxmox grows the disk in place; disks can't shrink),
+then grow the partition and filesystem inside the VMs without a reboot, from `ansible/` on the jumpbox:
+
+```sh
+ansible-playbook playbooks/maintenance/grow-root-fs.yml                  # workers (kube_node)
+ansible-playbook playbooks/maintenance/grow-root-fs.yml -e target=<host> # any other host/group
+```
+
 ### Network allocation
 
 | Address                | Cluster   | Use                           |
@@ -272,15 +283,18 @@ icacls keys\ansible_ed25519 /inheritance:r /grant:r "$($env:USERNAME):F"
 | `192.168.1.200`        | `k8s-c01` | Kubernetes API VIP (kube-vip) |
 | `192.168.1.201`–`.203` | `k8s-c01` | Cluster Node VMs              |
 | `192.168.1.204`        | —         | Cluster Node VM, free         |
-| `192.168.1.205`–`.209` | `k8s-c01` | MetalLB `LoadBalancer` pool   |
+| `192.168.1.205`        | `k8s-c01` | Traefik ingress – Argo CD UI, Traefik dashboard (MetalLB pool `traefik`, fixed) |
+| `192.168.1.206`–`.208` | `k8s-c01` | MetalLB pool `primary` (auto-assigned to other LoadBalancer Services) |
+| `192.168.1.209`        | `k8s-c01` | Container registry, Zot (MetalLB pool `registry`, fixed) |
 | `192.168.1.210`–`.249` | —         | Unused                        |
 
 OpenTofu only allows VM IDs 201–204 for cluster VMs and 199 for management VMs. To use more addresses, assign them
 here first, then widen the matching `vm_id` validation in `tofu/variables.tf`.
 
-Traefik's LoadBalancer IP (ingress for the Argo CD UI and the Traefik dashboard) is **auto-assigned** from the MetalLB
-pool, not fixed. It stays the same while the `traefik` Service exists, but can change if the Service is recreated
-(e.g. a cluster rebuild). Look it up with `kubectl -n traefik get svc traefik`.
+MetalLB pools are defined in `ansible/inventory/group_vars/k8s_c01.yml` (applied by `cluster.yml`). The `traefik` and
+`registry` pools don't auto-assign; those Services request their exact IP with the
+`metallb.universe.tf/loadBalancerIPs` annotation (`kubernetes/clusters/k8s-c01/platform/<component>/service-patch.yaml`),
+so the addresses survive rebuilds and are never handed to anything else.
 
 ### Generated Ansible inventory
 
@@ -438,7 +452,7 @@ Kubespray checkout.
 | Network plugin | Calico (enforces `NetworkPolicy`) |
 | kube-proxy | ipvs, `kube_proxy_strict_arp: true` (required by kube-vip and MetalLB) |
 | API endpoint | kube-vip VIP `https://192.168.1.200:6443` (ARP; on n01 until more control-plane nodes exist) |
-| LoadBalancer services | MetalLB (layer 2), pool `192.168.1.205`–`.209` |
+| LoadBalancer services | MetalLB (layer 2): pools `traefik` (.205), `primary` (.206–.208), `registry` (.209) |
 | Add-ons | metrics-server, helm |
 
 **Kubespray pin:** no released Kubespray supports Kubernetes 1.37 yet, so `requirements.yml` pins a master commit whose
@@ -526,7 +540,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -551,8 +565,12 @@ changes to chart-based features are patches on the rendered resources (see `clus
 
 | Component | Version | Notes |
 |---|---|---|
-| Argo CD | v3.6.4 (upstream `install.yaml`, non-HA) | `https://<traefik-ip>/argocd`, manages itself |
-| Traefik | Helm chart 43.0.0 / Traefik v3.8.0 | LoadBalancer (MetalLB, auto-assigned IP), HTTP→HTTPS redirect, default IngressClass, 2 replicas on the workers |
+| Argo CD | v3.6.4 (upstream `install.yaml`, non-HA) | `https://192.168.1.205/argocd`, manages itself |
+| Traefik | Helm chart 43.0.0 / Traefik v3.8.0 | LoadBalancer `192.168.1.205` (MetalLB pool `traefik`), HTTP→HTTPS redirect, default IngressClass, 2 replicas on the workers |
+| local-path-provisioner | v0.0.37 (upstream manifest) | Default StorageClass `local-path`: volumes as folders under `/opt/local-path-provisioner` on a worker |
+| cert-manager | Helm chart v1.21.3 | Cluster CA (ClusterIssuer `k8s-c01-ca`) and automatically renewed certificates |
+| Sealed Secrets | Helm chart 2.22.0 / controller v0.41.2 | Encrypted secrets in git – see [Secrets in git](#secrets-in-git-sealed-secrets) |
+| Zot | Helm chart 0.1.136 / Zot v2.1.23 | Container registry at `https://192.168.1.209` – see [Container registry](#container-registry-zot) |
 
 TLS uses Traefik's self-signed default certificate (browser warning expected) until cert-manager is added.
 
@@ -565,18 +583,74 @@ cd ~/home-infra && git pull && cd ansible
 ansible-playbook playbooks/k8s/argocd-bootstrap.yml
 ```
 
-It installs Argo CD, applies `root.yaml`, waits for the `k8s-c01-root`, `argocd` and `traefik` Applications to be
-Synced/Healthy, creates the Traefik dashboard basic-auth Secret, installs the `argocd` CLI to `~/.local/bin`, and
-prints the URLs. Safe to re-run. Rebuilding a cluster from scratch: `tofu apply` → `cluster.yml` →
-`argocd-bootstrap.yml`.
+It installs Argo CD, restores the cluster identity backups if present (see below), applies `root.yaml`, waits for
+the `k8s-c01-root`, `argocd`, `traefik`, `cert-manager`, `sealed-secrets` and `local-path-provisioner` Applications to
+be Synced/Healthy, backs up the cluster identity if there's no backup yet, creates the Traefik dashboard basic-auth
+Secret, installs the `argocd` and `kubeseal` CLIs to `~/.local/bin`, and prints the URLs. Safe to re-run.
+
+Rebuilding a cluster from scratch: `tofu apply` → `cluster.yml` → `argocd-bootstrap.yml` →
+`registry-client-setup.yml` (see [Container registry](#container-registry-zot)). Nothing needs re-sealing or
+re-trusting, because the identity backups are restored.
+
+### Cluster identity backups
+
+Two keys are generated inside the cluster but must outlive it:
+
+| Key | If lost on a rebuild |
+|---|---|
+| Sealed Secrets sealing key (namespace `sealed-secrets`) | The SealedSecrets in git can't be decrypted – every secret must be re-sealed |
+| Cluster CA `k8s-c01-ca` (namespace `cert-manager`) | A new CA – every PC and the jumpbox must trust it again |
+
+`argocd-bootstrap.yml` saves them once to `ansible/inventory/credentials/cluster-identity-k8s-c01/` on the jumpbox
+(git-ignored, mode `0600`) and restores them before Argo CD deploys Sealed Secrets and cert-manager on a new cluster.
+**These are the most sensitive files of the whole setup** (they decrypt every sealed secret and can sign trusted
+certificates): keep them only on the jumpbox and in an off-host copy, never in git. The sealing key doesn't rotate
+(`keyrenewperiod: "0"`), so the one backup stays valid.
+
+### Secrets in git (Sealed Secrets)
+
+Secrets are committed encrypted as `SealedSecret` resources; only the cluster's Sealed Secrets controller can decrypt
+them, so they're safe in this public repo. Encrypt on the jumpbox (`kubeseal` is installed by `argocd-bootstrap.yml`,
+and `SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets` is set in `~/.bashrc`):
+
+```sh
+kubectl create secret generic my-secret -n my-app --from-literal=password=... --dry-run=client -o yaml \
+  | kubeseal --format yaml > kubernetes/clusters/k8s-c01/.../my-secret-sealedsecret.yaml
+```
+
+A SealedSecret only decrypts into the same name and namespace it was sealed for.
+
+### Committing from the jumpbox
+
+Sealing happens on the jumpbox, so its checkout pushes to GitHub with a **deploy key** (write access to this repo
+only – unlike `gh auth login`, which grants access to your whole account). One-time setup on the jumpbox:
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "home-jumpbox deploy key" -f ~/.ssh/github_home_infra
+cat ~/.ssh/github_home_infra.pub
+```
+
+Add that public key in GitHub: repo **Settings → Deploy keys → Add deploy key**, tick **Allow write access**. Then:
+
+```sh
+cd ~/home-infra
+ssh-keyscan github.com >> ~/.ssh/known_hosts
+git config core.sshCommand "ssh -i ~/.ssh/github_home_infra -o IdentitiesOnly=yes"
+git remote set-url --push origin git@github.com:davidarich/home-infra.git   # fetch stays on HTTPS
+git config user.name "Your Name"
+git config user.email "you@users.noreply.github.com"                          # e.g. your GitHub noreply address
+git push --dry-run                                                             # checks the key works
+```
+
+Pull before committing on either machine (`git pull --rebase`), since you commit from both the PC and the jumpbox.
 
 ### Access
 
 | | URL | Login |
 |---|---|---|
-| Argo CD UI | `https://<traefik-ip>/argocd` | `admin` / initial password below |
-| Argo CD CLI | `argocd login <traefik-ip> --grpc-web --grpc-web-root-path /argocd --insecure` | same |
-| Traefik dashboard | `https://<traefik-ip>/traefik-dashboard` | `admin` / password in `ansible/inventory/credentials/traefik-dashboard-k8s-c01.txt` (jumpbox) |
+| Argo CD UI | `https://192.168.1.205/argocd` | `admin` / initial password below |
+| Argo CD CLI | `argocd login 192.168.1.205 --grpc-web --grpc-web-root-path /argocd --insecure` | same |
+| Traefik dashboard | `https://192.168.1.205/traefik-dashboard` | `admin` / password in `ansible/inventory/credentials/traefik-dashboard-k8s-c01.txt` (jumpbox) |
 
 Argo CD's initial admin password: `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`.
 Change it (`argocd account update-password`), then delete that Secret.
@@ -588,4 +662,130 @@ git-ignored). To change it, edit or delete the file and re-run `argocd-bootstrap
 
 - **Argo CD:** bump the version in the `install.yaml` URL in `kubernetes/platform/argocd/kustomization.yaml` (and
   `argocd_version` in `argocd-bootstrap.yml`), commit, push – Argo CD upgrades itself.
-- **Traefik:** bump `version` in `kubernetes/platform/traefik/kustomization.yaml`, commit, push.
+- **Traefik, cert-manager, Sealed Secrets, Zot:** bump `version` in `kubernetes/platform/<component>/kustomization.yaml`,
+  commit, push. For Sealed Secrets also bump `kubeseal_version` in `argocd-bootstrap.yml` and re-run it.
+- **local-path-provisioner:** bump the version in the manifest URL in its `kustomization.yaml`.
+
+## Container registry (Zot)
+
+[Zot](https://zotregistry.dev/) runs in `k8s-c01` at **`https://192.168.1.209`** (fixed IP, MetalLB pool `registry`).
+
+| | |
+|---|---|
+| Pull | Anonymous – nodes and anyone on the LAN; no `imagePullSecrets` needed in the cluster |
+| Push | User `admin`, password in `ansible/inventory/credentials/registry-k8s-c01/push-password.txt` (jumpbox); committed to git only as a SealedSecret |
+| TLS | Certificate from cert-manager (ClusterIssuer `k8s-c01-ca`), 90 days, renewed automatically; Zot reloads it without a restart |
+| Node trust | `node-ca-sync` DaemonSet copies the CA to `/etc/containerd/certs.d/192.168.1.209/ca.crt` on every node; Kubespray's `containerd_registries_mirrors` writes the matching `hosts.toml` |
+| Storage | 30 GiB local-path volume on one worker (`/opt/local-path-provisioner`) – the registry pod runs on that worker |
+| Cleanup | Retention: the 10 most recently pushed tags per repository are kept; untagged manifests are deleted after 24h; garbage collection runs hourly |
+| UI | `https://192.168.1.209/` |
+
+Images live on a worker's disk, not in git – after a cluster rebuild the registry is empty, so images must be
+rebuildable from source (re-push, or later a CI pipeline).
+
+### Setup
+
+Argo CD deploys Zot, its certificate (cert-manager) and `node-ca-sync`. Two playbooks on the jumpbox complete it:
+
+```sh
+cd ~/home-infra/ansible
+# Once (and to change the password): generate the push password and seal it into
+# kubernetes/clusters/k8s-c01/platform/zot/htpasswd-sealedsecret.yaml - then commit and push that file.
+ansible-playbook playbooks/k8s/registry-seal-password.yml
+cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/zot/htpasswd-sealedsecret.yaml \
+  && git commit -m "Seal registry push password" && git push && cd ansible
+
+# Jumpbox client: trust the cluster CA (also saved to credentials/registry-k8s-c01/ca.crt for PCs),
+# install podman + skopeo, wait for the registry, log in.
+ansible-playbook playbooks/k8s/registry-client-setup.yml
+```
+
+Until the real SealedSecret is committed, the file is a placeholder and Zot can't start (no htpasswd) – expected on a
+brand-new setup. To change the push password, edit or delete `push-password.txt`, re-run both playbooks and commit.
+
+### Pushing from the jumpbox
+
+Ready to use after `registry-client-setup.yml`:
+
+```sh
+podman build -t 192.168.1.209/hello:1.0 .
+podman push 192.168.1.209/hello:1.0
+skopeo list-tags docker://192.168.1.209/hello
+```
+
+### Pushing from a Windows PC
+
+In PowerShell, from the repo checkout:
+
+```powershell
+# 1. Fetch the registry CA from the jumpbox
+scp -i keys\ansible_ed25519 ansible@192.168.1.199:home-infra/ansible/inventory/credentials/registry-k8s-c01/ca.crt "$env:USERPROFILE\home-infra-registry-ca.crt"
+```
+
+**Docker Desktop** – Docker Desktop (and Edge/Chrome, for the Zot UI) trust CAs from the Windows certificate store.
+In an **elevated** PowerShell (Run as administrator):
+
+```powershell
+Import-Certificate -FilePath "$env:USERPROFILE\home-infra-registry-ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+```
+
+Restart Docker Desktop, then:
+
+```powershell
+docker login 192.168.1.209 -u admin        # password from push-password.txt on the jumpbox
+docker build -t 192.168.1.209/hello:1.0 .
+docker push 192.168.1.209/hello:1.0
+```
+
+**Podman (Podman Desktop / `podman machine`)** – the Podman machine is a Linux VM with its own trust store; Windows
+drives are mounted at `/mnt/c` inside it:
+
+```powershell
+$ca = "/mnt/c/Users/$env:USERNAME/home-infra-registry-ca.crt"
+podman machine ssh "sudo mkdir -p /etc/containers/certs.d/192.168.1.209 && sudo cp $ca /etc/containers/certs.d/192.168.1.209/ca.crt"
+podman login 192.168.1.209 -u admin
+podman build -t 192.168.1.209/hello:1.0 .
+podman push 192.168.1.209/hello:1.0
+```
+
+To remove the CA again: `Get-ChildItem Cert:\LocalMachine\Root | Where-Object Subject -like '*home-infra registry CA*' | Remove-Item` (elevated).
+
+### Pushing from a Linux PC
+
+```sh
+# 1. Fetch the registry CA from the jumpbox (from the repo checkout)
+scp -i keys/ansible_ed25519 ansible@192.168.1.199:home-infra/ansible/inventory/credentials/registry-k8s-c01/ca.crt /tmp/home-infra-registry-ca.crt
+```
+
+**Docker:**
+
+```sh
+sudo mkdir -p /etc/docker/certs.d/192.168.1.209
+sudo cp /tmp/home-infra-registry-ca.crt /etc/docker/certs.d/192.168.1.209/ca.crt
+docker login 192.168.1.209 -u admin
+docker build -t 192.168.1.209/hello:1.0 . && docker push 192.168.1.209/hello:1.0
+```
+
+**Podman:**
+
+```sh
+sudo mkdir -p /etc/containers/certs.d/192.168.1.209
+sudo cp /tmp/home-infra-registry-ca.crt /etc/containers/certs.d/192.168.1.209/ca.crt
+podman login 192.168.1.209 -u admin
+podman build -t 192.168.1.209/hello:1.0 . && podman push 192.168.1.209/hello:1.0
+```
+
+Optional, so `curl` and browsers trust it too (Debian/Ubuntu; Firefox uses its own store):
+
+```sh
+sudo cp /tmp/home-infra-registry-ca.crt /usr/local/share/ca-certificates/home-infra-registry-k8s-c01.crt
+sudo update-ca-certificates
+```
+
+### Using images in the cluster
+
+```yaml
+containers:
+  - name: hello
+    image: 192.168.1.209/hello:1.0   # pulled anonymously; no imagePullSecrets
+```

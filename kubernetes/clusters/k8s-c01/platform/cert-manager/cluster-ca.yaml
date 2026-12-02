@@ -1,0 +1,45 @@
+# k8s-c01's own certificate authority, managed by cert-manager:
+#   selfsigned-bootstrap (ClusterIssuer) -> signs the CA certificate k8s-c01-ca (Secret in cert-manager)
+#   k8s-c01-ca (ClusterIssuer)           -> signs every certificate for this cluster (e.g. the registry's)
+# The CA Secret is backed up/restored by ansible/playbooks/k8s/argocd-bootstrap.yml, so a rebuilt cluster keeps
+# the same CA and clients don't need to trust a new one.
+# SkipDryRunOnMissingResource: on a fresh cluster these are synced together with cert-manager's CRDs.
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: k8s-c01-ca
+  namespace: cert-manager
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  isCA: true
+  commonName: home-infra k8s-c01 CA
+  secretName: k8s-c01-ca
+  duration: 87600h # 10 years
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: selfsigned-bootstrap
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: k8s-c01-ca
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  ca:
+    secretName: k8s-c01-ca # in the cert-manager namespace (cert-manager's cluster resource namespace)

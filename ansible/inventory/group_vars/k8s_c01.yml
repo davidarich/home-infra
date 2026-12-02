@@ -23,13 +23,38 @@ kube_apiserver_cluster_internal_endpoint: "https://{{ kube_vip_address }}:6443"
 supplementary_addresses_in_ssl_keys:
   - 192.168.1.200
 
-# --- MetalLB address pool (layer 2) ---------------------------------------------------------------
-# 192.168.1.205-209 is reserved for this pool; OpenTofu refuses VM IDs (= IPs) outside 201-204.
+# --- MetalLB address pools (layer 2) --------------------------------------------------------------
+# 192.168.1.205-209 belongs to MetalLB; OpenTofu refuses VM IDs (= IPs) outside 201-204.
+# Services with a fixed address request it with the annotation metallb.universe.tf/loadBalancerIPs
+# (set in kubernetes/clusters/k8s-c01/platform/<component>/service-patch.yaml). The pools without
+# auto_assign make sure nothing else is ever given those addresses.
 metallb_config:
   address_pools:
-    primary:
+    traefik: # Traefik ingress (Argo CD UI, Traefik dashboard)
       ip_range:
-        - 192.168.1.205-192.168.1.209
+        - 192.168.1.205-192.168.1.205
+      auto_assign: false
+    primary: # any other LoadBalancer Service without an annotation
+      ip_range:
+        - 192.168.1.206-192.168.1.208
       auto_assign: true
+    registry: # container registry (Zot)
+      ip_range:
+        - 192.168.1.209-192.168.1.209
+      auto_assign: false
   layer2:
+    - traefik
     - primary
+    - registry
+
+# --- Container registry (Zot at https://192.168.1.209) --------------------------------------------
+# Kubespray writes /etc/containerd/certs.d/192.168.1.209/hosts.toml on every node. The CA file it points
+# at is put there by the node-ca-sync DaemonSet (kubernetes/platform/zot), from the cert-manager-issued
+# zot-tls Secret - Kubespray doesn't distribute it.
+containerd_registries_mirrors:
+  - prefix: 192.168.1.209
+    server: https://192.168.1.209
+    mirrors:
+      - host: https://192.168.1.209
+        capabilities: [pull, resolve]
+        ca: /etc/containerd/certs.d/192.168.1.209/ca.crt

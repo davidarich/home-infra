@@ -1,0 +1,10 @@
+# Fixed registry address https://192.168.1.209 from MetalLB pool "registry" (auto_assign: false), defined in
+# ansible/inventory/group_vars/k8s_c01.yml. Image references embed this address, so it must never change.
+apiVersion: v1
+kind: Service
+metadata:
+  name: zot
+  # Required: Helm renders the Service with an explicit namespace (see the Traefik overlay).
+  namespace: zot
+  annotations:
+    metallb.universe.tf/loadBalancerIPs: 192.168.1.209

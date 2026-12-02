@@ -1,0 +1,27 @@
+# Zot container registry at https://192.168.1.209 (chart pinned in kubernetes/platform/zot).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: zot
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/zot
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: zot
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry: # the Certificate/SealedSecret need cert-manager's and Sealed Secrets' CRDs (other Applications)
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

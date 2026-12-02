@@ -7,8 +7,8 @@ proxmox_insecure  = true
 # IP = 192.168.1.<vm_id>; vm_id must be 201-204 (see the network table in README.md). Defaults: 2 cores, 4096 MiB, 40 GB, worker = true.
 vms = {
   "k8s-c01-n01" = { vm_id = 201, control_plane = true, worker = false } # control plane + etcd only
-  "k8s-c01-n02" = { vm_id = 202 }                                       # worker
-  "k8s-c01-n03" = { vm_id = 203 }                                       # worker
+  "k8s-c01-n02" = { vm_id = 202, disk_gb = 60 }                         # worker
+  "k8s-c01-n03" = { vm_id = 203, disk_gb = 60 }                         # worker
 }
 
 # Management VMs (not part of any Kubernetes cluster). IP = 192.168.1.<vm_id>; vm_id must be 199

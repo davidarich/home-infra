@@ -1,0 +1,80 @@
+# node-ca-sync: puts the registry's CA certificate on every node for containerd, at
+#   /etc/containerd/certs.d/$REGISTRY_HOST/ca.crt
+# which the node's hosts.toml for the registry (written by Kubespray, containerd_registries_mirrors) points at.
+# Source: the "ca.crt" key of the zot-tls Secret (cert-manager adds the issuing CA there) - only that key is
+# mounted, never the private key. REGISTRY_HOST comes from the "node-ca-sync" ConfigMap (cluster overlay).
+# Not privileged: root (to write the root-owned host dir), all capabilities dropped, read-only root filesystem,
+# and the only host path is containerd's registry config directory.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: node-ca-sync
+  labels:
+    app.kubernetes.io/name: node-ca-sync
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-ca-sync
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-ca-sync
+    spec:
+      automountServiceAccountToken: false
+      tolerations:
+        - operator: Exists # every node, including the control plane
+      containers:
+        - name: sync
+          image: busybox:1.38.0
+          env:
+            - name: REGISTRY_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: node-ca-sync
+                  key: REGISTRY_HOST
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              dest="/host-certs.d/${REGISTRY_HOST}"
+              while true; do
+                mkdir -p "$dest"
+                if ! cmp -s /ca/ca.crt "$dest/ca.crt"; then
+                  cp /ca/ca.crt "$dest/ca.crt.tmp"
+                  chmod 0644 "$dest/ca.crt.tmp"
+                  mv "$dest/ca.crt.tmp" "$dest/ca.crt"
+                  echo "$(date -u +%FT%TZ) updated $dest/ca.crt"
+                fi
+                sleep 60
+              done
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 5m
+              memory: 8Mi
+            limits:
+              memory: 32Mi
+          volumeMounts:
+            - name: ca
+              mountPath: /ca
+              readOnly: true
+            - name: host-certs
+              mountPath: /host-certs.d
+      volumes:
+        - name: ca
+          secret:
+            secretName: zot-tls
+            items:
+              - key: ca.crt
+                path: ca.crt
+        - name: host-certs
+          hostPath:
+            path: /etc/containerd/certs.d
+            type: DirectoryOrCreate

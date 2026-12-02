@@ -1,0 +1,16 @@
+# Sealed Secrets base: decrypts SealedSecrets committed to git into regular Secrets (Helm chart, pinned).
+# Encrypt with kubeseal on the jumpbox (installed by ansible/playbooks/k8s/argocd-bootstrap.yml).
+# Upgrade: bump the chart version, commit, push (and the kubeseal version in argocd-bootstrap.yml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sealed-secrets
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: sealed-secrets
+    repo: https://bitnami.github.io/sealed-secrets
+    version: 2.22.0 # controller v0.41.2
+    releaseName: sealed-secrets
+    namespace: sealed-secrets
+    includeCRDs: true
+    valuesFile: values.yaml

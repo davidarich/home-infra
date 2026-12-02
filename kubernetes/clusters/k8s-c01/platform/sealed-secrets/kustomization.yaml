@@ -1,0 +1,6 @@
+# Sealed Secrets for k8s-c01: the platform base as-is. The sealing key is backed up/restored by
+# ansible/playbooks/k8s/argocd-bootstrap.yml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/sealed-secrets

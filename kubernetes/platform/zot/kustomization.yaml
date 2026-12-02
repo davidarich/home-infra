@@ -1,0 +1,22 @@
+# Zot container registry base: namespace + the Zot Helm chart, pinned, with values shared by every cluster,
+# plus node-ca-sync (puts the registry CA on every node for containerd).
+# Used by kubernetes/clusters/<cluster>/platform/zot, which must provide:
+#   - Secret zot-tls (tls.crt, tls.key, ca.crt)  - e.g. a cert-manager Certificate
+#   - Secret zot-htpasswd (htpasswd)             - e.g. a SealedSecret
+#   - ConfigMap node-ca-sync (REGISTRY_HOST)     - the registry address clients use
+#   - the local-path StorageClass                (platform/local-path-provisioner)
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: zot
+resources:
+  - namespace.yaml
+  - node-ca-sync.yaml
+helmCharts:
+  - name: zot
+    repo: https://zotregistry.dev/helm-charts
+    version: 0.1.136 # Zot v2.1.23
+    releaseName: zot
+    namespace: zot
+    skipTests: true # the chart's "helm test" Pods would otherwise be deployed as regular resources
+    valuesFile: values.yaml

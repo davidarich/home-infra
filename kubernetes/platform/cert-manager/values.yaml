@@ -1,0 +1,4 @@
+# cert-manager values shared by every cluster (chart v1.21.3).
+crds:
+  enabled: true # install the CRDs with the chart (rendered as templates)
+  keep: true # keep CRDs (and thus all certificates) if the release is removed

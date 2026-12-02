@@ -1,0 +1,9 @@
+# local-path-provisioner base: PersistentVolumes as folders on a node's disk (/opt/local-path-provisioner),
+# made the cluster's default StorageClass "local-path". A volume (and the pod using it) is tied to the node
+# that holds it. Upstream manifest pinned to a release; upgrade by bumping the version in the URL.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://raw.githubusercontent.com/rancher/local-path-provisioner/v0.0.37/deploy/local-path-storage.yaml
+patches:
+  - path: storageclass-patch.yaml

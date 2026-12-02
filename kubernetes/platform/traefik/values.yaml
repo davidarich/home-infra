@@ -4,7 +4,7 @@
 
 service:
   spec:
-    type: LoadBalancer # IP auto-assigned by MetalLB from the cluster's pool (no fixed IP)
+    type: LoadBalancer # IP from MetalLB; a cluster overlay can request a fixed one (k8s-c01: .205)
     # Keep the real client IP. With MetalLB layer 2 the IP is announced from a node running a Traefik pod.
     externalTrafficPolicy: Local
 

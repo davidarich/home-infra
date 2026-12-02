@@ -8,3 +8,4 @@ resources:
   - dashboard-ingressroute.yaml
 patches:
   - path: deployment-patch.yaml
+  - path: service-patch.yaml

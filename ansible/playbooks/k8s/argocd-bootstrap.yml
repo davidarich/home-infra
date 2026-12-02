@@ -4,10 +4,14 @@
 #   ansible-playbook playbooks/k8s/argocd-bootstrap.yml -e cluster=k8s-c02
 #
 # 1. Installs Argo CD from kubernetes/clusters/<cluster>/platform/argocd (server-side apply).
-# 2. Applies kubernetes/clusters/<cluster>/root.yaml (app of apps) - from then on Argo CD syncs everything
+# 2. Restores the cluster identity backups, if present (Sealed Secrets sealing key, cluster CA) - so a rebuilt
+#    cluster can decrypt the SealedSecrets in git and keeps the CA clients already trust.
+# 3. Applies kubernetes/clusters/<cluster>/root.yaml (app of apps) - from then on Argo CD syncs everything
 #    under kubernetes/clusters/<cluster>/apps from GitHub (branch main). PUSH CHANGES BEFORE RUNNING THIS.
-# 3. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).
-# 4. Installs the matching argocd CLI to ~/.local/bin.
+# 4. Backs up the cluster identity (if no backup exists yet) to ansible/inventory/credentials/cluster-identity-<cluster>/
+#    (git-ignored, mode 0600). THESE ARE THE MOST SENSITIVE FILES OF THE SETUP - keep an off-host copy.
+# 5. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).
+# 6. Installs the matching argocd and kubeseal CLIs to ~/.local/bin.
 # Safe to re-run.
 
 - name: Bootstrap Argo CD
@@ -23,11 +27,24 @@
     kubectl: "{{ artifacts_dir }}/kubectl"
     # Keep in sync with the install.yaml version in kubernetes/platform/argocd/kustomization.yaml.
     argocd_version: v3.6.4
+    # Keep in sync with the controller version in kubernetes/platform/sealed-secrets/kustomization.yaml.
+    kubeseal_version: 0.41.2
     # Applications that must be Synced/Healthy before the bootstrap is considered done.
+    # (zot isn't waited for: on a brand-new setup it needs its SealedSecret first, see registry-seal-password.yml.)
     bootstrap_apps:
       - "{{ cluster }}-root"
       - argocd
       - traefik
+      - cert-manager
+      - sealed-secrets
+      - local-path-provisioner
+    # Secrets generated inside the cluster that must survive a rebuild.
+    identity_dir: "{{ credentials_dir }}/cluster-identity-{{ cluster }}"
+    identity_backups:
+      - file: sealed-secrets-key.yaml
+        namespace: sealed-secrets
+      - file: cluster-ca.yaml
+        namespace: cert-manager
     dashboard_user: admin
     dashboard_password_file: "{{ credentials_dir }}/traefik-dashboard-{{ cluster }}.txt"
   environment:
@@ -92,6 +109,33 @@
         {{ kubectl }} -n argocd rollout status statefulset/argocd-application-controller --timeout=300s
       changed_when: false
 
+    # --- Restore the cluster identity (before Argo CD deploys Sealed Secrets and cert-manager) ---------
+    # The Sealed Secrets controller adopts an existing key labelled sealedsecrets.bitnami.com/sealed-secrets-key,
+    # and cert-manager keeps an existing, valid CA Secret instead of issuing a new CA. On a running cluster with
+    # the same keys this is a no-op.
+    - name: Look for cluster identity backups
+      ansible.builtin.stat:
+        path: "{{ identity_dir }}/{{ item.file }}"
+      loop: "{{ identity_backups }}"
+      register: bootstrap_identity
+
+    - name: Restore cluster identity backups
+      ansible.builtin.command: "{{ kubectl }} apply -f -"
+      args:
+        stdin: |
+          apiVersion: v1
+          kind: Namespace
+          metadata:
+            name: {{ item.item.namespace }}
+          ---
+          {{ lookup('ansible.builtin.file', item.stat.path) }}
+      loop: "{{ bootstrap_identity.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item.file }}"
+      register: bootstrap_identity_restore
+      changed_when: "'configured' in bootstrap_identity_restore.stdout or 'created' in bootstrap_identity_restore.stdout"
+      no_log: true
+
     - name: Apply the root Application (app of apps)
       ansible.builtin.command: "{{ kubectl }} apply -f {{ cluster_dir }}/root.yaml"
       register: bootstrap_root_apply
@@ -116,6 +160,77 @@
       until: bootstrap_traefik_ip.stdout | length > 0
       retries: 30
       delay: 5
+
+    # --- Back up the cluster identity (only if no backup exists yet) -----------------------------------
+    - name: Create the cluster identity backup directory
+      ansible.builtin.file:
+        path: "{{ identity_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Wait for the Sealed Secrets sealing key
+      ansible.builtin.command: >-
+        {{ kubectl }} -n sealed-secrets get secret -l sealedsecrets.bitnami.com/sealed-secrets-key -o json
+      register: bootstrap_sealing_keys_raw
+      changed_when: false
+      until: bootstrap_sealing_keys_raw.rc == 0 and (bootstrap_sealing_keys_raw.stdout | from_json)['items'] | length > 0
+      retries: 30
+      delay: 10
+      no_log: true
+
+    - name: Wait for the cluster CA Secret
+      ansible.builtin.command: "{{ kubectl }} -n cert-manager get secret {{ cluster }}-ca -o json"
+      register: bootstrap_ca_raw
+      changed_when: false
+      until: bootstrap_ca_raw.rc == 0
+      retries: 30
+      delay: 10
+      no_log: true
+
+    # Keep only what's needed to re-create the Secrets (drop uid, resourceVersion, ownerReferences, ...).
+    - name: Prepare the identity Secrets for backup
+      ansible.builtin.set_fact:
+        bootstrap_identity_secrets: >-
+          {{ (bootstrap_identity_secrets | default([])) + [{
+               'apiVersion': 'v1',
+               'kind': 'Secret',
+               'metadata': {
+                 'name': item.metadata.name,
+                 'namespace': item.metadata.namespace,
+                 'labels': item.metadata.labels | default({}),
+                 'annotations': item.metadata.annotations | default({}) | dict2items
+                                | rejectattr('key', 'equalto', 'kubectl.kubernetes.io/last-applied-configuration')
+                                | items2dict,
+               },
+               'type': item.type,
+               'data': item.data,
+             }] }}
+      loop: "{{ (bootstrap_sealing_keys_raw.stdout | from_json)['items'] + [bootstrap_ca_raw.stdout | from_json] }}"
+      loop_control:
+        label: "{{ item.metadata.namespace }}/{{ item.metadata.name }}"
+      no_log: true
+
+    - name: Write the sealing key backup (if missing)
+      ansible.builtin.copy:
+        dest: "{{ identity_dir }}/sealed-secrets-key.yaml"
+        content: >-
+          {{ {'apiVersion': 'v1', 'kind': 'List',
+              'items': bootstrap_identity_secrets | selectattr('metadata.namespace', 'equalto', 'sealed-secrets') | list}
+             | to_nice_yaml(indent=2) }}
+        mode: "0600"
+        force: false
+      no_log: true
+
+    - name: Write the cluster CA backup (if missing)
+      ansible.builtin.copy:
+        dest: "{{ identity_dir }}/cluster-ca.yaml"
+        content: >-
+          {{ {'apiVersion': 'v1', 'kind': 'List',
+              'items': bootstrap_identity_secrets | selectattr('metadata.namespace', 'equalto', 'cert-manager') | list}
+             | to_nice_yaml(indent=2) }}
+        mode: "0600"
+        force: false
+      no_log: true
 
     # --- Traefik dashboard basic auth (password outside git) ------------------------------------------
     # The password lookup creates the file with a random password on first run and reuses it afterwards.
@@ -183,6 +298,27 @@
         dest: "{{ lookup('env', 'HOME') }}/.local/bin/argocd"
         mode: "0755"
 
+    - name: Download kubeseal {{ kubeseal_version }} (checksum-verified)
+      ansible.builtin.get_url:
+        url: https://github.com/bitnami-labs/sealed-secrets/releases/download/v{{ kubeseal_version }}/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz
+        checksum: sha256:https://github.com/bitnami-labs/sealed-secrets/releases/download/v{{ kubeseal_version }}/sealed-secrets_{{ kubeseal_version }}_checksums.txt
+        dest: /tmp/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz
+        mode: "0644"
+
+    - name: Install kubeseal to ~/.local/bin
+      ansible.builtin.unarchive:
+        src: /tmp/kubeseal-{{ kubeseal_version }}-linux-amd64.tar.gz
+        dest: "{{ lookup('env', 'HOME') }}/.local/bin"
+        remote_src: true
+        include: [kubeseal]
+
+    - name: Make kubeseal find the controller (namespace sealed-secrets) in new shells
+      ansible.builtin.lineinfile:
+        path: "{{ lookup('env', 'HOME') }}/.bashrc"
+        line: export SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets
+        create: true
+        mode: "0644"
+
     # --- Summary --------------------------------------------------------------------------------------
     - name: Summary
       ansible.builtin.debug:
@@ -193,3 +329,4 @@
           - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
           - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
           - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
+          - "Cluster identity backup (sealing key + CA, keep an off-host copy!): {{ identity_dir }}"

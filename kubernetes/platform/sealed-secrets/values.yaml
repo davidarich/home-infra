@@ -1,0 +1,9 @@
+# Sealed Secrets values shared by every cluster (chart 2.22.0, controller v0.41.2).
+
+# The name kubeseal looks for by default. kubeseal still needs --controller-namespace sealed-secrets
+# (or SEALED_SECRETS_CONTROLLER_NAMESPACE=sealed-secrets, set on the jumpbox by argocd-bootstrap.yml).
+fullnameOverride: sealed-secrets-controller
+
+# Never rotate the sealing key automatically: a single backup (argocd-bootstrap.yml) then decrypts every
+# SealedSecret in git, also after a cluster rebuild. The default would add a new key every 30 days.
+keyrenewperiod: "0"

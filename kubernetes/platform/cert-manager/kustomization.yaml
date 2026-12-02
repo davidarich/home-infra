@@ -1,0 +1,15 @@
+# cert-manager base: issues and renews TLS certificates inside the cluster (Helm chart, pinned, CRDs included).
+# Issuers are cluster-specific and live in kubernetes/clusters/<cluster>/platform/cert-manager.
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cert-manager
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: cert-manager
+    repo: https://charts.jetstack.io
+    version: v1.21.3
+    releaseName: cert-manager
+    namespace: cert-manager
+    valuesFile: values.yaml

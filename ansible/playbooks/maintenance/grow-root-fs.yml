@@ -1,0 +1,47 @@
+---
+# Grow the root partition and filesystem to fill the disk after its size was increased in OpenTofu
+# (disk_gb in tofu/terraform.tfvars). Works online - no reboot. Safe to re-run: does nothing if
+# there is no unused space. Run from ansible/:
+#   ansible-playbook playbooks/maintenance/grow-root-fs.yml                  # default: kube_node (workers)
+#   ansible-playbook playbooks/maintenance/grow-root-fs.yml -e target=k8s-c01-n01
+#
+# Assumes the template's layout: a single ext4 root partition on /dev/sda1 with nothing after it.
+
+- name: Grow the root filesystem
+  hosts: "{{ target | default('kube_node') }}"
+  gather_facts: false
+  become: true
+  vars:
+    grow_disk: /dev/sda
+    grow_partition: 1
+  tasks:
+    - name: Check the root filesystem layout
+      ansible.builtin.command: findmnt -no SOURCE,FSTYPE /
+      register: grow_root
+      changed_when: false
+      failed_when: grow_root.stdout.split() != [grow_disk ~ grow_partition | string, 'ext4']
+
+    - name: Size before
+      ansible.builtin.command: df -h --output=size,used,avail /
+      register: grow_before
+      changed_when: false
+
+    # growpart exits 1 with "NOCHANGE" when the partition already fills the disk.
+    - name: Grow the partition
+      ansible.builtin.command: growpart {{ grow_disk }} {{ grow_partition }}
+      register: grow_part
+      changed_when: grow_part.rc == 0
+      failed_when: grow_part.rc != 0 and 'NOCHANGE' not in grow_part.stdout
+
+    - name: Grow the ext4 filesystem (online)
+      ansible.builtin.command: resize2fs {{ grow_disk }}{{ grow_partition }}
+      when: grow_part is changed
+
+    - name: Size after
+      ansible.builtin.command: df -h --output=size,used,avail /
+      register: grow_after
+      changed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ inventory_hostname }}: {{ grow_before.stdout_lines[1] | trim }}  ->  {{ grow_after.stdout_lines[1] | trim }}"
