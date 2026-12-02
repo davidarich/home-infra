@@ -4,6 +4,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: traefik
+  # Required: Helm renders the Deployment with an explicit namespace, and Kustomize only matches a patch
+  # without a namespace against resources whose original namespace was empty.
+  namespace: traefik
 spec:
   replicas: 2
   template:
