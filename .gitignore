@@ -33,6 +33,11 @@ terraform.rc
 # --- Ansible ---
 *.retry
 ansible/collections/
+# Written by Kubespray next to the inventory: admin.conf (cluster-admin!), kubectl, generated secrets
+ansible/inventory/artifacts/
+ansible/inventory/credentials/
+# etcd snapshots + cluster PKI archives from playbooks/k8s/etcd-backup.yml (contain private keys)
+ansible/backups/
 .vault_pass*
 vault_pass*
 

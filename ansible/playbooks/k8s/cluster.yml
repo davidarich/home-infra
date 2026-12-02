@@ -1,0 +1,8 @@
+---
+# Deploy Kubernetes on the OpenTofu-managed VMs, or re-apply configuration changes.
+# Run from ansible/:  ansible-playbook playbooks/k8s/cluster.yml -b
+- name: Pre-flight checks
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Deploy Kubernetes (Kubespray cluster.yml)
+  ansible.builtin.import_playbook: kubernetes_sigs.kubespray.cluster

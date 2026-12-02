@@ -4,9 +4,15 @@ proxmox_api_token = "terraform@pve!provider=00000000-0000-0000-0000-000000000000
 proxmox_insecure  = true
 
 # VMs cloned from the Packer template (VM 9000). Key = hostname k8s-cNN-nNN.
-# IP = 192.168.1.<vm_id>; vm_id must be 201-249. Defaults: 2 cores, 4096 MiB, 40 GB, worker = true.
+# IP = 192.168.1.<vm_id>; vm_id must be 201-204 (see the network table in README.md). Defaults: 2 cores, 4096 MiB, 40 GB, worker = true.
 vms = {
-  "k8s-c01-n01" = { vm_id = 201, control_plane = true }
-  "k8s-c01-n02" = { vm_id = 202, control_plane = true }
-  "k8s-c01-n03" = { vm_id = 203, control_plane = true }
+  "k8s-c01-n01" = { vm_id = 201, control_plane = true, worker = false } # control plane + etcd only
+  "k8s-c01-n02" = { vm_id = 202 }                                       # worker
+  "k8s-c01-n03" = { vm_id = 203 }                                       # worker
+}
+
+# Management VMs (not part of any Kubernetes cluster). IP = 192.168.1.<vm_id>; vm_id must be 199
+# (see the network table in README.md). Defaults: 2 cores, 2048 MiB, 20 GB.
+management_vms = {
+  "home-jumpbox" = { vm_id = 199 }
 }

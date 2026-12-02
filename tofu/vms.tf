@@ -1,27 +1,58 @@
 locals {
-  # Derived per-VM facts shared by the VMs and the generated inventory.
+  # Kubernetes cluster VMs (var.vms), with derived facts shared by the VMs and the generated inventory.
   vm_facts = {
     for name, vm in var.vms : name => merge(vm, {
       ipv4    = "${var.ipv4_network_prefix}.${vm.vm_id}"
       cluster = regex("^k8s-(c[0-9]{2})-", name)[0] # "c01"
     })
   }
+
+  # Management VMs (var.management_vms) - not part of any cluster.
+  management_vm_facts = {
+    for name, vm in var.management_vms : name => merge(vm, {
+      ipv4 = "${var.ipv4_network_prefix}.${vm.vm_id}"
+    })
+  }
+
+  # Every VM, normalised to the attributes the VM resource needs. Keyed by hostname, so cluster VMs
+  # keep their existing resource addresses (proxmox_virtual_environment_vm.vm["k8s-c01-n01"], ...).
+  all_vms = merge(
+    {
+      for name, vm in local.vm_facts : name => {
+        vm_id   = vm.vm_id
+        ipv4    = vm.ipv4
+        cores   = vm.cores
+        memory  = vm.memory
+        disk_gb = vm.disk_gb
+        tags = compact([
+          "k8s-${vm.cluster}",
+          vm.control_plane ? "control-plane" : "",
+          vm.worker ? "worker" : "",
+        ])
+      }
+    },
+    {
+      for name, vm in local.management_vm_facts : name => {
+        vm_id   = vm.vm_id
+        ipv4    = vm.ipv4
+        cores   = vm.cores
+        memory  = vm.memory
+        disk_gb = vm.disk_gb
+        tags    = ["management"]
+      }
+    },
+  )
 }
 
 # VMs cloned from the Packer-built Debian 13 template. Settings that differ from the
 # provider's defaults are pinned to match the template (CPU type, SCSI controller, ...).
 resource "proxmox_virtual_environment_vm" "vm" {
-  for_each = local.vm_facts
+  for_each = local.all_vms
 
   name      = each.key # also becomes the hostname via cloud-init
   node_name = var.proxmox_node
   vm_id     = each.value.vm_id
-  tags = sort(compact([
-    "tofu",
-    "k8s-${each.value.cluster}",
-    each.value.control_plane ? "control-plane" : "",
-    each.value.worker ? "worker" : "",
-  ]))
+  tags      = sort(concat(["tofu"], each.value.tags))
 
   on_boot         = true
   stop_on_destroy = true

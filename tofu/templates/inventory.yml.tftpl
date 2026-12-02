@@ -7,9 +7,15 @@ all:
         ansible_user: ${vm_user}
         ansible_ssh_private_key_file: ${ssh_private_key_path}
       hosts:
-%{ for name, h in hosts ~}
+%{ for name, h in merge(hosts, management_hosts) ~}
         ${name}:
           ansible_host: ${h.ipv4}
+%{ endfor ~}
+    # Management VMs (not part of any Kubernetes cluster).
+    management:
+      hosts:
+%{ for name, h in management_hosts ~}
+        ${name}:
 %{ endfor ~}
 %{ for c in clusters ~}
     # Cluster ${c}

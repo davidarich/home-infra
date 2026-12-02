@@ -7,12 +7,18 @@ all:
         ansible_user: ansible
         ansible_ssh_private_key_file: ~/.ssh/ansible_ed25519
       hosts:
+        home-jumpbox:
+          ansible_host: 192.168.1.199
         k8s-c01-n01:
           ansible_host: 192.168.1.201
         k8s-c01-n02:
           ansible_host: 192.168.1.202
         k8s-c01-n03:
           ansible_host: 192.168.1.203
+    # Management VMs (not part of any Kubernetes cluster).
+    management:
+      hosts:
+        home-jumpbox:
     # Cluster c01
     k8s_c01:
       hosts:
@@ -23,14 +29,11 @@ all:
     kube_control_plane:
       hosts:
         k8s-c01-n01:
-        k8s-c01-n02:
-        k8s-c01-n03:
     etcd:
       children:
         kube_control_plane:
     kube_node:
       hosts:
-        k8s-c01-n01:
         k8s-c01-n02:
         k8s-c01-n03:
     k8s_cluster:

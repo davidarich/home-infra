@@ -1,0 +1,14 @@
+# Python packages for the Ansible control host. Install into a virtualenv:
+#   python3 -m venv ~/.venvs/home-infra && . ~/.venvs/home-infra/bin/activate
+#   pip install -r ansible/requirements.txt
+#
+# Copied from Kubespray's requirements.txt at the commit pinned in requirements.yml
+# (01cd5780fdc99ec29b8bf0a478b14ea95df49756). Kubespray only runs on ansible-core 2.21.x,
+# so keep these in sync whenever the Kubespray pin changes.
+ansible==14.6.0
+# Needed for community.crypto module
+cryptography==50.0.2
+# Needed for jinja2 json_query templating
+jmespath==1.1.0
+# Needed for ansible.utils.ipaddr
+netaddr==1.3.0

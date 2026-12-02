@@ -1,0 +1,92 @@
+---
+# Pre-flight checks before running Kubespray against the OpenTofu-managed VMs.
+# Imported by cluster.yml, scale.yml and upgrade.yml; can also be run on its own:
+#   ansible-playbook playbooks/k8s/preflight.yml
+
+- name: Check the Ansible control host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Ansible version matches the pinned Kubespray (ansible-core 2.21)
+      ansible.builtin.assert:
+        that:
+          - ansible_version.major == 2
+          - ansible_version.minor == 21
+        fail_msg: >-
+          ansible-core {{ ansible_version.full }} found, but the pinned Kubespray needs 2.21.x.
+          Activate the virtualenv (. ~/.venvs/home-infra/bin/activate) and
+          pip install -r requirements.txt.
+        quiet: true
+
+- name: Wait for the cluster VMs and check their basics
+  hosts: k8s_cluster
+  gather_facts: false
+  any_errors_fatal: true
+  tasks:
+    - name: Wait for SSH (freshly created VMs need a minute or two)
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+
+    - name: DNS resolves external names
+      ansible.builtin.command: getent hosts deb.debian.org
+      changed_when: false
+
+    - name: Clock is NTP-synchronised
+      ansible.builtin.command: timedatectl show -p NTPSynchronized --value
+      register: preflight_ntp
+      changed_when: false
+      until: preflight_ntp.stdout == "yes"
+      retries: 12
+      delay: 10
+
+    - name: No swap is active
+      ansible.builtin.command: /sbin/swapon --show --noheadings
+      register: preflight_swap
+      changed_when: false
+      failed_when: preflight_swap.stdout | length > 0
+
+- name: Check that the cluster's reserved IPs are free (only before the first deploy)
+  hosts: kube_control_plane[0]
+  gather_facts: false
+  tasks:
+    - name: Look for an existing cluster
+      ansible.builtin.stat:
+        path: /etc/kubernetes/admin.conf
+      become: true
+      register: preflight_admin_conf
+
+    - name: Check reserved IPs before the first deploy
+      when: not preflight_admin_conf.stat.exists
+      block:
+        - name: Collect the API VIP and the MetalLB pool addresses
+          ansible.builtin.set_fact:
+            preflight_reserved_ips: >-
+              {{ (preflight_reserved_ips | default([kube_vip_address]))
+                 + (range(item.split('-')[0].split('.')[-1] | int, (item.split('-')[1].split('.')[-1] | int) + 1)
+                    | map('string')
+                    | map('regex_replace', '^', item.split('-')[0].rsplit('.', 1)[0] ~ '.')
+                    | list) }}
+          loop: "{{ metallb_config.address_pools | dict2items | map(attribute='value.ip_range') | flatten }}"
+
+        - name: Ping each reserved IP from the Ansible host
+          ansible.builtin.command: ping -c 1 -W 1 {{ item }}
+          delegate_to: localhost
+          loop: "{{ preflight_reserved_ips }}"
+          register: preflight_pings
+          changed_when: false
+          failed_when: false
+
+        - name: Fail if a reserved IP is already in use on the LAN
+          ansible.builtin.assert:
+            that:
+              - preflight_pings.results | selectattr('rc', 'equalto', 0) | list | length == 0
+            fail_msg: >-
+              These reserved addresses already answer on the LAN:
+              {{ preflight_pings.results | selectattr('rc', 'equalto', 0) | map(attribute='item') | join(', ') }}.
+              Free them (or change kube_vip_address / metallb_config) before deploying.
+            success_msg: "Reserved IPs are free: {{ preflight_reserved_ips | join(', ') }}"

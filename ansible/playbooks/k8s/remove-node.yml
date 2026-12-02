@@ -1,0 +1,6 @@
+---
+# Drain and remove node(s) from the cluster. Asks for confirmation.
+# Run from ansible/:  ansible-playbook playbooks/k8s/remove-node.yml -b -e node=k8s-c01-n04
+# Afterwards remove the VM from `vms` in tofu/terraform.tfvars and tofu plan/apply.
+- name: Remove nodes (Kubespray remove_node.yml)
+  ansible.builtin.import_playbook: kubernetes_sigs.kubespray.remove_node

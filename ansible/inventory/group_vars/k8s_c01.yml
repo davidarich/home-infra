@@ -1,0 +1,35 @@
+# Per-cluster settings for k8s-c01 (group k8s_c01 in the generated tofu.yml).
+# Addresses are allocated in the network table in README.md.
+
+# Layout: k8s-c01-n01 = control plane + the only etcd member (tainted, no workloads);
+#         k8s-c01-n02, k8s-c01-n03 = workers. Back up etcd: playbooks/k8s/etcd-backup.yml.
+
+# --- Kubernetes API: kube-vip floating IP (ARP) --------------------------------------------------
+# With a single control-plane node the VIP always sits on k8s-c01-n01, so it gives no failover yet.
+# It is kept so the API endpoint (and the certificates/kubeconfigs that embed it) stays the same
+# when more control-plane nodes are added later; one of them then takes over the VIP on failure.
+# Setting kube_apiserver_endpoint also disables Kubespray's per-node API proxy and makes the
+# exported admin.conf point at the VIP.
+kube_vip_enabled: true
+kube_vip_controlplane_enabled: true
+kube_vip_arp_enabled: true
+kube_vip_address: 192.168.1.200
+kube_vip_interface: eth0
+kube_vip_services_enabled: false # MetalLB handles LoadBalancer services
+kube_apiserver_endpoint: "https://{{ kube_vip_address }}:6443"
+kube_apiserver_cluster_internal_endpoint: "https://{{ kube_vip_address }}:6443"
+
+# API server certificate must be valid for the VIP (no DNS name is used).
+supplementary_addresses_in_ssl_keys:
+  - 192.168.1.200
+
+# --- MetalLB address pool (layer 2) ---------------------------------------------------------------
+# 192.168.1.205-209 is reserved for this pool; OpenTofu refuses VM IDs (= IPs) outside 201-204.
+metallb_config:
+  address_pools:
+    primary:
+      ip_range:
+        - 192.168.1.205-192.168.1.209
+      auto_assign: true
+  layer2:
+    - primary

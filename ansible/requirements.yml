@@ -1,3 +1,12 @@
-# Install with: ansible-galaxy install -r requirements.yml
-collections: []
+# Install with (from ansible/): ansible-galaxy install -r requirements.yml
+# Re-run with --force after changing a version.
+collections:
+  # Kubespray, used as a collection (kubernetes_sigs.kubespray).
+  # Pinned to an unreleased master commit (collection version 2.33.0) because no released
+  # Kubespray supports Kubernetes 1.37 yet. Only move the pin to commits whose upstream CI
+  # passed, and switch to the v2.33.0 tag once it is released. When moving it, also update
+  # requirements.txt from the new commit's requirements.txt.
+  - name: https://github.com/kubernetes-sigs/kubespray
+    type: git
+    version: 01cd5780fdc99ec29b8bf0a478b14ea95df49756
 roles: []

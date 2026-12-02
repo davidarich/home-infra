@@ -1,0 +1,9 @@
+---
+# Add nodes to an existing cluster: add them to `vms` in tofu/terraform.tfvars, tofu apply, then
+# run from ansible/:  ansible-playbook playbooks/k8s/scale.yml -b --limit <new-node>
+# (Kubespray's scale.yml handles worker nodes; new control-plane/etcd nodes need cluster.yml instead.)
+- name: Pre-flight checks
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Add nodes (Kubespray scale.yml)
+  ansible.builtin.import_playbook: kubernetes_sigs.kubespray.scale

@@ -1,0 +1,27 @@
+# Kubespray settings for every Kubernetes cluster (group k8s_cluster).
+# Only values that differ from Kubespray's defaults, or that are pinned on purpose, belong here.
+# Reference: inventory/sample/group_vars/k8s_cluster/k8s-cluster.yml in the pinned Kubespray commit.
+# Per-cluster values (API VIP, MetalLB pool) live in group_vars/k8s_cNN.yml.
+
+# Pinned so re-running cluster.yml never upgrades the cluster by accident.
+# Upgrade deliberately: change this, then run playbooks/k8s/upgrade.yml.
+kube_version: 1.37.3
+
+container_manager: containerd
+
+# Calico enforces Kubernetes NetworkPolicy (plus its own NetworkPolicy/GlobalNetworkPolicy CRDs).
+kube_network_plugin: calico
+
+kube_proxy_mode: ipvs
+# Required by kube-vip (ARP) and MetalLB (layer 2) with ipvs: otherwise every node answers ARP
+# for the API VIP and the LoadBalancer IPs. Kubespray's MetalLB role refuses to run without it.
+kube_proxy_strict_arp: true
+
+# Defaults, listed for visibility - must not overlap the LAN (192.168.1.0/24).
+kube_service_addresses: 10.233.0.0/18
+kube_pods_subnet: 10.233.64.0/18
+
+# Copy admin.conf and a kubectl binary to the Ansible host: ansible/inventory/artifacts/
+# (git-ignored - admin.conf is full cluster-admin access).
+kubeconfig_localhost: true
+kubectl_localhost: true

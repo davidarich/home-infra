@@ -1,0 +1,9 @@
+---
+# Upgrade Kubernetes: raise kube_version in group_vars/k8s_cluster/k8s-cluster.yml (one minor
+# version at a time), then run from ansible/:  ansible-playbook playbooks/k8s/upgrade.yml -b
+# Nodes are drained and upgraded one by one.
+- name: Pre-flight checks
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Upgrade the cluster (Kubespray upgrade_cluster.yml)
+  ansible.builtin.import_playbook: kubernetes_sigs.kubespray.upgrade_cluster

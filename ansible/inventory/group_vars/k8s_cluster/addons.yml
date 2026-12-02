@@ -1,0 +1,18 @@
+# Kubespray add-ons for every Kubernetes cluster (group k8s_cluster).
+# Reference: inventory/sample/group_vars/k8s_cluster/addons.yml in the pinned Kubespray commit.
+
+# kubectl top / HorizontalPodAutoscaler
+metrics_server_enabled: true
+
+# Helm client on the control-plane nodes
+helm_enabled: true
+
+# MetalLB: LoadBalancer services on the LAN (layer 2 / ARP). The address pool is per cluster,
+# see metallb_config in group_vars/k8s_cNN.yml.
+# Note: MetalLB >= 0.14 skips nodes labelled node.kubernetes.io/exclude-from-external-load-balancers,
+# which kubeadm puts on control-plane nodes. In k8s-c01 that is only k8s-c01-n01, and the workers
+# announce the IPs - so this matters only for clusters that rely on control-plane nodes for it.
+# (Kubespray currently installs MetalLB 0.13.9, which ignores the label.)
+metallb_enabled: true
+metallb_speaker_enabled: true
+metallb_namespace: metallb-system

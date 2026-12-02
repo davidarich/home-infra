@@ -118,8 +118,9 @@ variable "vms" {
   }
 
   validation {
-    condition     = alltrue([for vm in values(var.vms) : vm.vm_id >= 201 && vm.vm_id <= 249])
-    error_message = "vm_id must be between 201 and 249 (it is also the last octet of the VM's IP)."
+    # See the network table in README.md: .205-.209 is the k8s-c01 MetalLB pool, .210-.249 is unassigned.
+    condition     = alltrue([for vm in values(var.vms) : vm.vm_id >= 201 && vm.vm_id <= 204])
+    error_message = "vm_id must be between 201 and 204 (it is also the last octet of the VM's IP). 192.168.1.205-209 is the k8s-c01 MetalLB pool; 210-249 are unassigned - widen this range deliberately when allocating them."
   }
 
   validation {
@@ -130,5 +131,39 @@ variable "vms" {
   validation {
     condition     = alltrue([for vm in values(var.vms) : vm.control_plane || vm.worker])
     error_message = "Each VM must be a control plane node, a worker, or both."
+  }
+}
+
+variable "management_vms" {
+  description = <<-EOT
+    Management VMs that are not part of any Kubernetes cluster (e.g. a jumpbox), keyed by hostname.
+    Same template, user and SSH key as the cluster VMs. The IP is derived from the VM ID:
+    <ipv4_network_prefix>.<vm_id>.
+  EOT
+  type = map(object({
+    vm_id   = number
+    cores   = optional(number, 2)
+    memory  = optional(number, 2048) # MiB
+    disk_gb = optional(number, 20)
+  }))
+  default = {}
+
+  validation {
+    condition = alltrue([
+      for name, _ in var.management_vms :
+      can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", name)) && !startswith(name, "k8s-")
+    ])
+    error_message = "Management VM names must be lowercase hostnames (a-z, 0-9, -) and must not start with k8s- (that prefix is for cluster VMs in var.vms)."
+  }
+
+  validation {
+    # See the network table in README.md. Only allocated addresses are allowed.
+    condition     = alltrue([for vm in values(var.management_vms) : contains([199], vm.vm_id)])
+    error_message = "Management vm_id must be 199 (it is also the last octet of the VM's IP). Allocate more addresses in the README network table first, then extend this list."
+  }
+
+  validation {
+    condition     = length(distinct([for vm in values(var.management_vms) : vm.vm_id])) == length(var.management_vms)
+    error_message = "Each management VM needs a unique vm_id."
   }
 }

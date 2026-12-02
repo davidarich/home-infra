@@ -1,0 +1,146 @@
+---
+# Back up etcd (the whole cluster state) and the cluster PKI to the Ansible host.
+#
+# k8s-c01 has a single etcd member on k8s-c01-n01: without a backup, losing that node or its disk
+# loses the cluster state. Run from ansible/:
+#   ansible-playbook playbooks/k8s/etcd-backup.yml -b
+# Schedule it with cron on the Ansible host (see README).
+#
+# Produces, under ansible/backups/etcd/<cluster>/ (git-ignored, mode 0600 - contains private keys):
+#   etcd-<cluster>-<UTC timestamp>.db       etcd v3 snapshot, verified with etcdutl
+#   pki-<cluster>-<UTC timestamp>.tar.gz    /etc/kubernetes/pki + /etc/ssl/etcd/ssl - needed to restore
+#                                           the snapshot onto a rebuilt control plane with the same CAs
+#
+# The snapshot uses the same etcdctl invocation and certificates as Kubespray's own pre-upgrade backup.
+
+- name: Back up etcd and the cluster PKI
+  hosts: etcd[0]
+  gather_facts: false
+  become: true
+  vars:
+    etcd_backup_cluster: "{{ inventory_hostname | regex_search('^k8s-c[0-9]{2}') }}"
+    etcd_backup_local_dir: "{{ playbook_dir }}/../../backups/etcd/{{ etcd_backup_cluster }}"
+    etcd_backup_remote_dir: /var/backups/etcd-snapshots
+    etcd_backup_keep_local: 14 # backups kept on the Ansible host
+    etcd_backup_keep_remote: 3 # snapshots kept on the etcd node itself
+    etcd_backup_cert_dir: /etc/ssl/etcd/ssl
+    etcd_backup_bin_dir: /usr/local/bin
+  tasks:
+    - name: Check that etcd is installed (run cluster.yml first)
+      ansible.builtin.stat:
+        path: "{{ etcd_backup_bin_dir }}/etcdctl"
+      register: etcd_backup_etcdctl
+      failed_when: not etcd_backup_etcdctl.stat.exists
+
+    - name: Set the backup timestamp (once, so both files share it)
+      ansible.builtin.set_fact:
+        etcd_backup_ts: "{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}"
+
+    - name: Set the backup file names
+      ansible.builtin.set_fact:
+        etcd_backup_snapshot: "etcd-{{ etcd_backup_cluster }}-{{ etcd_backup_ts }}.db"
+        etcd_backup_pki: "pki-{{ etcd_backup_cluster }}-{{ etcd_backup_ts }}.tar.gz"
+
+    - name: Create the snapshot directory on the node
+      ansible.builtin.file:
+        path: "{{ etcd_backup_remote_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Take an etcd snapshot
+      ansible.builtin.command: >-
+        {{ etcd_backup_bin_dir }}/etcdctl snapshot save {{ etcd_backup_remote_dir }}/{{ etcd_backup_snapshot }}
+      environment:
+        ETCDCTL_API: "3"
+        ETCDCTL_ENDPOINTS: "https://{{ ansible_host }}:2379"
+        ETCDCTL_CERT: "{{ etcd_backup_cert_dir }}/admin-{{ inventory_hostname }}.pem"
+        ETCDCTL_KEY: "{{ etcd_backup_cert_dir }}/admin-{{ inventory_hostname }}-key.pem"
+        ETCDCTL_CACERT: "{{ etcd_backup_cert_dir }}/ca.pem"
+      changed_when: true
+
+    - name: Verify the snapshot
+      ansible.builtin.command: >-
+        {{ etcd_backup_bin_dir }}/etcdutl snapshot status {{ etcd_backup_remote_dir }}/{{ etcd_backup_snapshot }} -w table
+      register: etcd_backup_status
+      changed_when: false
+
+    - name: Show snapshot details
+      ansible.builtin.debug:
+        msg: "{{ etcd_backup_status.stdout_lines }}"
+
+    - name: Archive the cluster PKI
+      ansible.builtin.command: >-
+        tar -czf {{ etcd_backup_remote_dir }}/{{ etcd_backup_pki }} /etc/kubernetes/pki {{ etcd_backup_cert_dir }}
+      changed_when: true
+
+    - name: Create the backup directory on the Ansible host
+      ansible.builtin.file:
+        path: "{{ etcd_backup_local_dir }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Copy snapshot and PKI archive to the Ansible host
+      ansible.builtin.fetch:
+        src: "{{ etcd_backup_remote_dir }}/{{ item }}"
+        dest: "{{ etcd_backup_local_dir }}/{{ item }}"
+        flat: true
+      loop:
+        - "{{ etcd_backup_snapshot }}"
+        - "{{ etcd_backup_pki }}"
+
+    - name: Restrict permissions of the local copies
+      ansible.builtin.file:
+        path: "{{ etcd_backup_local_dir }}/{{ item }}"
+        mode: "0600"
+      loop:
+        - "{{ etcd_backup_snapshot }}"
+        - "{{ etcd_backup_pki }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Remove the PKI archive from the node (keys stay only in their original place)
+      ansible.builtin.file:
+        path: "{{ etcd_backup_remote_dir }}/{{ etcd_backup_pki }}"
+        state: absent
+
+    - name: Find snapshots on the node
+      ansible.builtin.find:
+        paths: "{{ etcd_backup_remote_dir }}"
+        patterns: "etcd-*.db"
+      register: etcd_backup_remote_files
+
+    - name: Prune old snapshots on the node
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: "{{ (etcd_backup_remote_files.files | sort(attribute='mtime'))[:-etcd_backup_keep_remote] }}"
+      loop_control:
+        label: "{{ item.path }}"
+
+    - name: Find backups on the Ansible host
+      ansible.builtin.find:
+        paths: "{{ etcd_backup_local_dir }}"
+        patterns: "etcd-*.db,pki-*.tar.gz"
+      register: etcd_backup_local_files
+      delegate_to: localhost
+      become: false
+
+    - name: Prune old backups on the Ansible host
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: absent
+      loop: >-
+        {{ (etcd_backup_local_files.files | selectattr('path', 'search', '/etcd-') | sort(attribute='mtime'))[:-etcd_backup_keep_local]
+           + (etcd_backup_local_files.files | selectattr('path', 'search', '/pki-') | sort(attribute='mtime'))[:-etcd_backup_keep_local] }}
+      loop_control:
+        label: "{{ item.path }}"
+      delegate_to: localhost
+      become: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "Backup written to {{ etcd_backup_local_dir | realpath }}/{{ etcd_backup_snapshot }} (+ {{ etcd_backup_pki }})"

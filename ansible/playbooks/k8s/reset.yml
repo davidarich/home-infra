@@ -1,0 +1,6 @@
+---
+# DESTRUCTIVE: removes Kubernetes, etcd data and all workloads from every node in the inventory.
+# Kubespray asks you to type 'yes' first - don't bypass that with -e skip_confirmation=true.
+# Run from ansible/:  ansible-playbook playbooks/k8s/reset.yml -b
+- name: Reset the cluster (Kubespray reset.yml)
+  ansible.builtin.import_playbook: kubernetes_sigs.kubespray.reset
