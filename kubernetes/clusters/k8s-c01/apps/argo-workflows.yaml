@@ -1,0 +1,29 @@
+# Argo Workflows - UI at https://192.168.1.205/workflows (chart pinned in kubernetes/platform/argo-workflows).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-workflows
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/argo-workflows
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-workflows
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # The full workflow CRDs are large; server-side apply avoids the last-applied-configuration size limit.
+      - ServerSideApply=true
+    retry: # the Middlewares need Traefik's CRDs (another Application)
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

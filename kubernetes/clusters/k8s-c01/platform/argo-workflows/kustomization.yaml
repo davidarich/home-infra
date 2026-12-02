@@ -1,0 +1,8 @@
+# Argo Workflows for k8s-c01: the shared platform base, the UI at https://192.168.1.205/workflows (Traefik) and
+# a ServiceAccount whose token is used to log in (server.authModes: client).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/argo-workflows
+  - ingress.yaml
+  - ui-admin.yaml

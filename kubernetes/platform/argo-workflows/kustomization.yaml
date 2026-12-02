@@ -1,0 +1,30 @@
+# Argo Workflows base: namespaces, the full workflow CRDs and the Argo Workflows Helm chart, pinned, with values
+# shared by every cluster. Controller and UI (Argo Server) run in "argo-workflows"; workflows run in "workflows".
+# Used by kubernetes/clusters/<cluster>/platform/argo-workflows, which exposes the UI and adds login access.
+#
+# CRDs come from the Argo Workflows repo instead of the chart: the chart installs its full CRDs with a
+# helm.sh/hook Job, which a Kustomize render would turn into an unmanaged Job. Full CRDs are large, so the
+# Application syncs with ServerSideApply.
+# Upgrade: bump the chart version AND the CRD tag below (keep both on the chart's appVersion), commit, push.
+#
+# No "namespace:" here - the chart's output is already namespaced and some of it (the workflow RBAC) belongs
+# in the "workflows" namespace.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespaces.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_clusterworkflowtemplates.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_cronworkflows.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workflows.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workflowtemplates.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workfloweventbindings.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workflowtasksets.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workflowtaskresults.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-workflows/v4.1.7/manifests/base/crds/full/argoproj.io_workflowartifactgctasks.yaml
+helmCharts:
+  - name: argo-workflows
+    repo: https://argoproj.github.io/argo-helm
+    version: 2.0.20 # Argo Workflows v4.1.7
+    releaseName: argo-workflows
+    namespace: argo-workflows
+    valuesFile: values.yaml

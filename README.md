@@ -58,7 +58,8 @@ home-infra/
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
 └── kubernetes/                   # GitOps (Argo CD)
-    ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, sealed-secrets, local-path-provisioner, zot
+    ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, sealed-secrets, local-path-provisioner, zot,
+    │                             #   argo-workflows
     └── clusters/
         └── k8s-c01/
             ├── root.yaml         # App of apps (applied once by argocd-bootstrap.yml)
@@ -540,7 +541,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -571,6 +572,7 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | cert-manager | Helm chart v1.21.3 | Cluster CA (ClusterIssuer `k8s-c01-ca`) and automatically renewed certificates |
 | Sealed Secrets | Helm chart 2.22.0 / controller v0.41.2 | Encrypted secrets in git – see [Secrets in git](#secrets-in-git-sealed-secrets) |
 | Zot | Helm chart 0.1.136 / Zot v2.1.23 | Container registry at `https://192.168.1.209` – see [Container registry](#container-registry-zot) |
+| Argo Workflows | Helm chart 2.0.20 / Argo Workflows v4.1.7 | `https://192.168.1.205/workflows/` – see [Argo Workflows](#argo-workflows) |
 
 TLS uses Traefik's self-signed default certificate (browser warning expected) until cert-manager is added.
 
@@ -584,9 +586,10 @@ ansible-playbook playbooks/k8s/argocd-bootstrap.yml
 ```
 
 It installs Argo CD, restores the cluster identity backups if present (see below), applies `root.yaml`, waits for
-the `k8s-c01-root`, `argocd`, `traefik`, `cert-manager`, `sealed-secrets` and `local-path-provisioner` Applications to
-be Synced/Healthy, backs up the cluster identity if there's no backup yet, creates the Traefik dashboard basic-auth
-Secret, installs the `argocd` and `kubeseal` CLIs to `~/.local/bin`, and prints the URLs. Safe to re-run.
+the `k8s-c01-root`, `argocd`, `traefik`, `cert-manager`, `sealed-secrets`, `local-path-provisioner` and
+`argo-workflows` Applications to be Synced/Healthy, backs up the cluster identity if there's no backup yet, creates the
+Traefik dashboard basic-auth Secret, installs the `argocd`, `kubeseal` and `argo` CLIs to `~/.local/bin`, and prints
+the URLs. Safe to re-run.
 
 Rebuilding a cluster from scratch: `tofu apply` → `cluster.yml` → `argocd-bootstrap.yml` →
 `registry-client-setup.yml` (see [Container registry](#container-registry-zot)). Nothing needs re-sealing or
@@ -651,6 +654,7 @@ Pull before committing on either machine (`git pull --rebase`), since you commit
 | Argo CD UI | `https://192.168.1.205/argocd` | `admin` / initial password below |
 | Argo CD CLI | `argocd login 192.168.1.205 --grpc-web --grpc-web-root-path /argocd --insecure` | same |
 | Traefik dashboard | `https://192.168.1.205/traefik-dashboard` | `admin` / password in `ansible/inventory/credentials/traefik-dashboard-k8s-c01.txt` (jumpbox) |
+| Argo Workflows UI | `https://192.168.1.205/workflows/` | `Bearer <token>` – see [Argo Workflows](#argo-workflows) |
 
 Argo CD's initial admin password: `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`.
 Change it (`argocd account update-password`), then delete that Secret.
@@ -665,6 +669,9 @@ git-ignored). To change it, edit or delete the file and re-run `argocd-bootstrap
 - **Traefik, cert-manager, Sealed Secrets, Zot:** bump `version` in `kubernetes/platform/<component>/kustomization.yaml`,
   commit, push. For Sealed Secrets also bump `kubeseal_version` in `argocd-bootstrap.yml` and re-run it.
 - **local-path-provisioner:** bump the version in the manifest URL in its `kustomization.yaml`.
+- **Argo Workflows:** in `kubernetes/platform/argo-workflows/kustomization.yaml` bump the chart `version` **and** the
+  `v4.x.y` tag in the CRD URLs (both on the chart's appVersion), plus `argo_workflows_version` in
+  `argocd-bootstrap.yml`; commit, push, re-run the bootstrap for the CLI.
 
 ## Container registry (Zot)
 
@@ -789,3 +796,58 @@ containers:
   - name: hello
     image: 192.168.1.209/hello:1.0   # pulled anonymously; no imagePullSecrets
 ```
+
+## Argo Workflows
+
+[Argo Workflows](https://argo-workflows.readthedocs.io/) runs in `k8s-c01`, deployed by Argo CD
+(`kubernetes/platform/argo-workflows` + `kubernetes/clusters/k8s-c01/platform/argo-workflows`).
+
+| | |
+|---|---|
+| UI / API | `https://192.168.1.205/workflows/` (Traefik; Argo Server in namespace `argo-workflows`) |
+| Login | `client` mode: a Kubernetes token, from the ServiceAccount `workflows-admin` |
+| Workflows run in | namespace `workflows`, as ServiceAccount `argo-workflow` (default for every workflow) |
+| Cleanup | Pods of successful steps are deleted when done; workflows are deleted 7 days after success, 14 after failure |
+| Not set up | Artifact repository (needs S3-compatible storage) and workflow archive (needs a database) – pass data via parameters or volumes |
+
+### Logging in
+
+On the jumpbox, print the token:
+
+```sh
+kubectl -n argo-workflows get secret workflows-admin-token -o jsonpath='{.data.token}' | base64 -d; echo
+```
+
+In the UI, paste `Bearer <token>` (the word `Bearer`, a space, then the token) into the login box. The token doesn't
+expire; to rotate it, delete the Secret – Argo CD recreates it and Kubernetes issues a new token.
+
+The `argo` CLI on the jumpbox (installed by `argocd-bootstrap.yml`) talks to the Kubernetes API directly with your
+kubeconfig, so it needs no token:
+
+```sh
+argo -n workflows list
+```
+
+### Running a workflow
+
+```sh
+cat > /tmp/hello.yaml <<'YAML'
+apiVersion: argoproj.io/v1alpha1
+kind: Workflow
+metadata:
+  generateName: hello-
+spec:
+  entrypoint: main
+  templates:
+    - name: main
+      container:
+        image: busybox:1.38.0
+        command: [sh, -c, 'echo "hello from Argo Workflows"']
+YAML
+argo -n workflows submit --watch /tmp/hello.yaml
+argo -n workflows logs @latest
+```
+
+Images from the in-cluster registry work the same way (`image: 192.168.1.209/<name>:<tag>`, no pull secret). Workflows
+that should stay in git go under `kubernetes/` like any other manifest (e.g. `WorkflowTemplate`s and `CronWorkflow`s in
+namespace `workflows`), deployed by Argo CD.

@@ -1,0 +1,53 @@
+# Argo Workflows UI/API via Traefik: https://<traefik-ip>/workflows/ (HTTPS only; Traefik redirects HTTP).
+# Argo Server serves at / with baseHref /workflows/, so Traefik strips the prefix before forwarding.
+---
+# SkipDryRunOnMissingResource: on a fresh cluster this may sync before Traefik's CRDs exist.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: strip-workflows-prefix
+  namespace: argo-workflows
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  stripPrefix:
+    prefixes:
+      - /workflows
+---
+# /workflows (no trailing slash) -> /workflows/, so the UI's relative links resolve.
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: workflows-trailing-slash
+  namespace: argo-workflows
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  redirectRegex:
+    regex: ^(https?://[^/]+)/workflows$
+    replacement: ${1}/workflows/
+    permanent: false
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argo-workflows-server
+  namespace: argo-workflows
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    # <namespace>-<name>@kubernetescrd, applied in order
+    traefik.ingress.kubernetes.io/router.middlewares: >-
+      argo-workflows-workflows-trailing-slash@kubernetescrd,argo-workflows-strip-workflows-prefix@kubernetescrd
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /workflows
+            pathType: Prefix
+            backend:
+              service:
+                name: argo-workflows-server
+                port:
+                  number: 2746

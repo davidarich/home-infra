@@ -1,0 +1,47 @@
+# Argo Workflows values shared by every cluster (chart argo/argo-workflows 2.0.20, Argo Workflows v4.1.7).
+# Only differences from the chart defaults.
+
+crds:
+  install: false # installed from the Argo Workflows repo (see kustomization.yaml)
+
+# Workflows run in their own namespace. The chart creates the Role/RoleBinding there for the
+# ServiceAccount workflows use by default (argo-workflow).
+controller:
+  workflowNamespaces:
+    - workflows
+  # No workflow archive (needs a database) and no artifact repository (needs S3-compatible storage), so
+  # finished workflows are only kept for a while: pods of successful steps are removed right away (failed
+  # ones stay for their logs), and the workflows themselves are deleted after 7 / 14 days.
+  workflowDefaults:
+    spec:
+      serviceAccountName: argo-workflow
+      podGC:
+        strategy: OnPodSuccess
+      ttlStrategy:
+        secondsAfterSuccess: 604800 # 7 days
+        secondsAfterFailure: 1209600 # 14 days
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+
+workflow:
+  serviceAccount:
+    create: true # argo-workflow in each of controller.workflowNamespaces
+
+server:
+  # Log in with a Kubernetes bearer token; the API then acts with that token's permissions.
+  authModes:
+    - client
+  secure: false # plain HTTP inside the cluster; TLS is terminated by Traefik
+  # The UI is served under a path behind Traefik. baseHref only changes the links in the page - the proxy must
+  # strip the prefix (the cluster overlay's Ingress does). Keep the trailing slash.
+  baseHref: /workflows/
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      memory: 256Mi

@@ -11,7 +11,7 @@
 # 4. Backs up the cluster identity (if no backup exists yet) to ansible/inventory/credentials/cluster-identity-<cluster>/
 #    (git-ignored, mode 0600). THESE ARE THE MOST SENSITIVE FILES OF THE SETUP - keep an off-host copy.
 # 5. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).
-# 6. Installs the matching argocd and kubeseal CLIs to ~/.local/bin.
+# 6. Installs the matching argocd, kubeseal and argo (Argo Workflows) CLIs to ~/.local/bin.
 # Safe to re-run.
 
 - name: Bootstrap Argo CD
@@ -29,6 +29,8 @@
     argocd_version: v3.6.4
     # Keep in sync with the controller version in kubernetes/platform/sealed-secrets/kustomization.yaml.
     kubeseal_version: 0.41.2
+    # Keep in sync with the Argo Workflows version (chart appVersion) in kubernetes/platform/argo-workflows.
+    argo_workflows_version: v4.1.7
     # Applications that must be Synced/Healthy before the bootstrap is considered done.
     # (zot isn't waited for: on a brand-new setup it needs its SealedSecret first, see registry-seal-password.yml.)
     bootstrap_apps:
@@ -38,6 +40,7 @@
       - cert-manager
       - sealed-secrets
       - local-path-provisioner
+      - argo-workflows
     # Secrets generated inside the cluster that must survive a rebuild.
     identity_dir: "{{ credentials_dir }}/cluster-identity-{{ cluster }}"
     identity_backups:
@@ -312,8 +315,28 @@
         remote_src: true
         include: [kubeseal]
 
+    - name: Download the argo CLI {{ argo_workflows_version }} (checksum-verified)
+      ansible.builtin.get_url:
+        url: https://github.com/argoproj/argo-workflows/releases/download/{{ argo_workflows_version }}/argo-linux-amd64.gz
+        checksum: sha256:https://github.com/argoproj/argo-workflows/releases/download/{{ argo_workflows_version }}/argo-workflows-cli-checksums.txt
+        dest: /tmp/argo-{{ argo_workflows_version }}-linux-amd64.gz
+        mode: "0644"
+
+    - name: Check the installed argo CLI version
+      ansible.builtin.command: "{{ lookup('env', 'HOME') }}/.local/bin/argo version --short"
+      register: bootstrap_argo_cli
+      changed_when: false
+      failed_when: false
+
+    - name: Install the argo CLI to ~/.local/bin
+      ansible.builtin.shell: >-
+        gunzip -c /tmp/argo-{{ argo_workflows_version }}-linux-amd64.gz > {{ lookup('env', 'HOME') }}/.local/bin/argo.tmp &&
+        chmod 0755 {{ lookup('env', 'HOME') }}/.local/bin/argo.tmp &&
+        mv {{ lookup('env', 'HOME') }}/.local/bin/argo.tmp {{ lookup('env', 'HOME') }}/.local/bin/argo
+      when: argo_workflows_version not in bootstrap_argo_cli.stdout | default('')
+
     # Debian's ~/.profile only adds ~/.local/bin to PATH for login shells, and only if it existed at login.
-    - name: Put ~/.local/bin on PATH in new shells (argocd, kubeseal)
+    - name: Put ~/.local/bin on PATH in new shells (argocd, kubeseal, argo)
       ansible.builtin.lineinfile:
         path: "{{ lookup('env', 'HOME') }}/.bashrc"
         line: 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
@@ -337,4 +360,6 @@
           - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
           - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
           - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
+          - "Argo Workflows:    https://{{ bootstrap_traefik_ip.stdout }}/workflows/   (log in with 'Bearer <token>')"
+          - "  token: kubectl -n argo-workflows get secret workflows-admin-token -o jsonpath='{.data.token}' | base64 -d"
           - "Cluster identity backup (sealing key + CA, keep an off-host copy!): {{ identity_dir }}"

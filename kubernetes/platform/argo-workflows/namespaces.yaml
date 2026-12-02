@@ -1,0 +1,11 @@
+# Controller + Argo Server.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argo-workflows
+---
+# Where workflows (and their pods) run - controller.workflowNamespaces in values.yaml.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: workflows

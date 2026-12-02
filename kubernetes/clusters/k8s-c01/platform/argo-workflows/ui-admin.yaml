@@ -1,0 +1,49 @@
+# Login for the Argo Workflows UI/CLI (server.authModes: client). Get the token on the jumpbox:
+#   kubectl -n argo-workflows get secret workflows-admin-token -o jsonpath='{.data.token}' | base64 -d
+# and paste "Bearer <token>" into the UI's login box. Kubernetes fills in the token; nothing secret is in git.
+# Rotate it by deleting the Secret (Argo CD recreates it and Kubernetes issues a new token).
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: workflows-admin
+  namespace: argo-workflows
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: workflows-admin-token
+  namespace: argo-workflows
+  annotations:
+    kubernetes.io/service-account.name: workflows-admin
+type: kubernetes.io/service-account-token
+---
+# Full control of workflows, templates, cron workflows, pods and logs in the "workflows" namespace (the
+# built-in "edit" role; the chart aggregates the Argo Workflows permissions into it).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: workflows-admin-edit
+  namespace: workflows
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: edit
+subjects:
+  - kind: ServiceAccount
+    name: workflows-admin
+    namespace: argo-workflows
+---
+# Read cluster-wide Argo resources (ClusterWorkflowTemplates are cluster-scoped).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: workflows-admin-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: argo-workflows-view
+subjects:
+  - kind: ServiceAccount
+    name: workflows-admin
+    namespace: argo-workflows
