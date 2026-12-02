@@ -1,0 +1,10 @@
+# Traefik for k8s-c01: the shared platform base plus this cluster's settings.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: traefik
+resources:
+  - ../../../../platform/traefik
+  - dashboard-middlewares.yaml
+  - dashboard-ingressroute.yaml
+patches:
+  - path: deployment-patch.yaml

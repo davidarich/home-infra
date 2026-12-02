@@ -1,0 +1,11 @@
+# Argo CD base: upstream non-HA install pinned to a release, plus settings shared by every cluster.
+# Used by kubernetes/clusters/<cluster>/platform/argocd. Upgrade: bump the version in the URL, commit, push -
+# Argo CD then upgrades itself (it manages its own install via the <cluster> "argocd" Application).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+  - namespace.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-cd/v3.6.4/manifests/install.yaml
+patches:
+  - path: argocd-cm-patch.yaml

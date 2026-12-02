@@ -1,0 +1,23 @@
+# Traefik ingress controller (chart pinned in kubernetes/platform/traefik).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: traefik
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/traefik
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: traefik
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      # Traefik's CRDs are large; server-side apply avoids the last-applied-configuration size limit.
+      - ServerSideApply=true

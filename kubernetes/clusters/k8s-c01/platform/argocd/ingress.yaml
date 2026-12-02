@@ -1,0 +1,21 @@
+# Argo CD UI/API via Traefik: https://<traefik-ip>/argocd (HTTPS only; Traefik redirects HTTP).
+# A plain Ingress (not a Traefik IngressRoute), so this app doesn't depend on Traefik's CRDs.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: argocd-server
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  rules:
+    - http:
+        paths:
+          - path: /argocd
+            pathType: Prefix
+            backend:
+              service:
+                name: argocd-server
+                port:
+                  name: http

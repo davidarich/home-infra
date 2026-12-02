@@ -1,0 +1,24 @@
+# Traefik values shared by every cluster (chart traefik/traefik 43.0.0, Traefik v3.8.0).
+# Only differences from the chart defaults. Chart defaults already provide: default IngressClass "traefik",
+# Kubernetes Ingress + CRD providers, Prometheus metrics, dashboard enabled internally (not exposed).
+
+service:
+  spec:
+    type: LoadBalancer # IP auto-assigned by MetalLB from the cluster's pool (no fixed IP)
+    # Keep the real client IP. With MetalLB layer 2 the IP is announced from a node running a Traefik pod.
+    externalTrafficPolicy: Local
+
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+# Convention for every cluster: if a cluster exposes the dashboard, it lives under /traefik-dashboard
+# (UI at /traefik-dashboard/dashboard/, API at /traefik-dashboard/api). Exposing it is up to the
+# cluster overlay (IngressRoute + auth); nothing is exposed by this base.
+api:
+  basePath: /traefik-dashboard

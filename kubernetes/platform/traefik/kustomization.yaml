@@ -1,0 +1,18 @@
+# Traefik base: namespace + the Traefik Helm chart, pinned, with values shared by every cluster.
+# Used by kubernetes/clusters/<cluster>/platform/traefik, which adds cluster-specific patches/manifests
+# (a Kustomize overlay can't add Helm values to a chart inflated here, so it patches the rendered output).
+# Needs Helm support in Kustomize builds (--enable-helm; set for Argo CD in platform/argocd).
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: traefik
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: traefik
+    repo: https://traefik.github.io/charts
+    version: 43.0.0 # Traefik v3.8.0
+    releaseName: traefik
+    namespace: traefik
+    includeCRDs: true
+    valuesFile: values.yaml

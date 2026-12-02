@@ -1,0 +1,12 @@
+# Argo CD for k8s-c01: the shared platform base plus this cluster's settings.
+# Applied once by ansible/playbooks/k8s/argocd-bootstrap.yml, then managed by Argo CD itself (apps/argocd.yaml).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+  - ../../../../platform/argocd
+  - ingress.yaml
+patches:
+  - path: argocd-cmd-params-cm-patch.yaml
+# Note: argocd-cm "url" (absolute external URL) is not set - Traefik's LoadBalancer IP is auto-assigned by
+# MetalLB, so it isn't known here. It is only needed for SSO redirects and notification links.

@@ -1,0 +1,18 @@
+# Two Traefik replicas spread across the workers (k8s-c01-n02, k8s-c01-n03): losing one worker doesn't take
+# ingress down, and MetalLB moves the LoadBalancer IP to the node with the remaining pod.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: traefik
+spec:
+  replicas: 2
+  template:
+    spec:
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: traefik-traefik

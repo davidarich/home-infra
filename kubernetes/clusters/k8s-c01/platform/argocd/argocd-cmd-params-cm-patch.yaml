@@ -1,0 +1,11 @@
+# Serve the Argo CD UI/API at https://<traefik-ip>/argocd behind Traefik.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cmd-params-cm
+data:
+  # TLS is terminated by Traefik; argocd-server speaks plain HTTP inside the cluster.
+  server.insecure: "true"
+  # UI and API live under /argocd instead of /.
+  server.rootpath: /argocd
+  server.basehref: /argocd

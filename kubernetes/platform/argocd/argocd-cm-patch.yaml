@@ -1,0 +1,8 @@
+# Shared Argo CD settings.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+data:
+  # Allow Kustomize builds to inflate Helm charts (helmCharts:), used by platform components such as traefik.
+  kustomize.buildOptions: --enable-helm

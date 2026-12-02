@@ -1,0 +1,195 @@
+---
+# Bootstrap Argo CD (GitOps) into a cluster deployed by cluster.yml. Run on the Ansible host (jumpbox), from ansible/:
+#   ansible-playbook playbooks/k8s/argocd-bootstrap.yml            # cluster defaults to k8s-c01
+#   ansible-playbook playbooks/k8s/argocd-bootstrap.yml -e cluster=k8s-c02
+#
+# 1. Installs Argo CD from kubernetes/clusters/<cluster>/platform/argocd (server-side apply).
+# 2. Applies kubernetes/clusters/<cluster>/root.yaml (app of apps) - from then on Argo CD syncs everything
+#    under kubernetes/clusters/<cluster>/apps from GitHub (branch main). PUSH CHANGES BEFORE RUNNING THIS.
+# 3. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).
+# 4. Installs the matching argocd CLI to ~/.local/bin.
+# Safe to re-run.
+
+- name: Bootstrap Argo CD
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    cluster_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    credentials_dir: "{{ (playbook_dir ~ '/../../inventory/credentials') | realpath }}"
+    kubectl: "{{ artifacts_dir }}/kubectl"
+    # Keep in sync with the install.yaml version in kubernetes/platform/argocd/kustomization.yaml.
+    argocd_version: v3.6.4
+    # Applications that must be Synced/Healthy before the bootstrap is considered done.
+    bootstrap_apps:
+      - "{{ cluster }}-root"
+      - argocd
+      - traefik
+    dashboard_user: admin
+    dashboard_password_file: "{{ credentials_dir }}/traefik-dashboard-{{ cluster }}.txt"
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    # --- Pre-checks -----------------------------------------------------------------------------------
+    - name: Check that Kubespray's kubeconfig and kubectl exist (run cluster.yml first)
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ artifacts_dir }}/admin.conf"
+        - "{{ kubectl }}"
+      register: bootstrap_artifacts
+      failed_when: not bootstrap_artifacts.stat.exists
+
+    - name: Check that the cluster's manifests exist in the repo
+      ansible.builtin.stat:
+        path: "{{ cluster_dir }}/root.yaml"
+      register: bootstrap_root
+      failed_when: not bootstrap_root.stat.exists
+
+    - name: Check that the cluster is reachable
+      ansible.builtin.command: "{{ kubectl }} get nodes"
+      changed_when: false
+
+    - name: Fetch origin/main
+      ansible.builtin.command: git -C {{ repo_root }} fetch --quiet origin main
+      changed_when: false
+
+    - name: Compare the local checkout with origin/main (Argo CD syncs from GitHub, not from here)
+      ansible.builtin.shell: |
+        set -e
+        echo "local=$(git -C {{ repo_root }} rev-parse HEAD)"
+        echo "remote=$(git -C {{ repo_root }} rev-parse origin/main)"
+        echo "dirty=$(git -C {{ repo_root }} status --porcelain -- kubernetes | wc -l)"
+      register: bootstrap_git
+      changed_when: false
+
+    - name: Warn if the checkout differs from origin/main
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: the local checkout ({{ bootstrap_git.stdout_lines[0] }}) differs from {{ bootstrap_git.stdout_lines[1] }}
+          or has uncommitted changes under kubernetes/ ({{ bootstrap_git.stdout_lines[2] }}). Argo CD will sync what is
+          on GitHub (main), not your local files - push first, then pull here.
+      when: >-
+        (bootstrap_git.stdout_lines[0] | split('=') | last) != (bootstrap_git.stdout_lines[1] | split('=') | last)
+        or (bootstrap_git.stdout_lines[2] | split('=') | last) != '0'
+
+    # --- Argo CD --------------------------------------------------------------------------------------
+    # Server-side apply: Argo CD 3.x CRDs are too large for client-side apply. Re-applying is a no-op.
+    - name: Install Argo CD ({{ cluster }}/platform/argocd)
+      ansible.builtin.command: >-
+        {{ kubectl }} apply --server-side --force-conflicts -k {{ cluster_dir }}/platform/argocd
+      changed_when: false
+
+    - name: Wait for the Argo CD deployments
+      ansible.builtin.command: "{{ kubectl }} -n argocd wait --for=condition=Available deployment --all --timeout=300s"
+      changed_when: false
+
+    - name: Wait for the Argo CD application controller
+      ansible.builtin.command: >-
+        {{ kubectl }} -n argocd rollout status statefulset/argocd-application-controller --timeout=300s
+      changed_when: false
+
+    - name: Apply the root Application (app of apps)
+      ansible.builtin.command: "{{ kubectl }} apply -f {{ cluster_dir }}/root.yaml"
+      register: bootstrap_root_apply
+      changed_when: "'unchanged' not in bootstrap_root_apply.stdout"
+
+    - name: Wait for the bootstrap Applications to be Synced and Healthy (can take a few minutes)
+      ansible.builtin.command: >-
+        {{ kubectl }} -n argocd get application {{ item }}
+        -o jsonpath={.status.sync.status}/{.status.health.status}
+      register: bootstrap_app_status
+      changed_when: false
+      until: bootstrap_app_status.rc == 0 and bootstrap_app_status.stdout == 'Synced/Healthy'
+      retries: 60
+      delay: 10
+      loop: "{{ bootstrap_apps }}"
+
+    - name: Read Traefik's LoadBalancer IP (auto-assigned by MetalLB)
+      ansible.builtin.command: >-
+        {{ kubectl }} -n traefik get service traefik -o jsonpath={.status.loadBalancer.ingress[0].ip}
+      register: bootstrap_traefik_ip
+      changed_when: false
+      until: bootstrap_traefik_ip.stdout | length > 0
+      retries: 30
+      delay: 5
+
+    # --- Traefik dashboard basic auth (password outside git) ------------------------------------------
+    # The password lookup creates the file with a random password on first run and reuses it afterwards.
+    # To change the password: edit or delete the file, then re-run this playbook.
+    - name: Create the credentials directory
+      ansible.builtin.file:
+        path: "{{ credentials_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Read or generate the Traefik dashboard password
+      ansible.builtin.set_fact:
+        bootstrap_dashboard_password: >-
+          {{ lookup('ansible.builtin.password', dashboard_password_file ~ ' length=32 chars=ascii_letters,digits') }}
+      no_log: true
+
+    - name: Restrict permissions of the password file
+      ansible.builtin.file:
+        path: "{{ dashboard_password_file }}"
+        mode: "0600"
+
+    - name: Install htpasswd (apache2-utils)
+      ansible.builtin.apt:
+        name: apache2-utils
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      become: true
+
+    - name: Hash the password (bcrypt)
+      ansible.builtin.command:
+        argv: [htpasswd, -nbB, "{{ dashboard_user }}", "{{ bootstrap_dashboard_password }}"]
+      register: bootstrap_htpasswd
+      changed_when: false
+      no_log: true
+
+    # A new bcrypt salt is used on every run, so the Secret is rewritten each time (harmless).
+    - name: Create the traefik-dashboard-auth Secret
+      ansible.builtin.command: "{{ kubectl }} apply -f -"
+      args:
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: traefik-dashboard-auth
+            namespace: traefik
+          type: Opaque
+          stringData:
+            users: |
+              {{ bootstrap_htpasswd.stdout | trim }}
+      changed_when: true
+      no_log: true
+
+    # --- argocd CLI -----------------------------------------------------------------------------------
+    - name: Create ~/.local/bin
+      ansible.builtin.file:
+        path: "{{ lookup('env', 'HOME') }}/.local/bin"
+        state: directory
+        mode: "0755"
+
+    - name: Install the argocd CLI {{ argocd_version }} (checksum-verified)
+      ansible.builtin.get_url:
+        url: https://github.com/argoproj/argo-cd/releases/download/{{ argocd_version }}/argocd-linux-amd64
+        checksum: sha256:https://github.com/argoproj/argo-cd/releases/download/{{ argocd_version }}/cli_checksums.txt
+        dest: "{{ lookup('env', 'HOME') }}/.local/bin/argocd"
+        mode: "0755"
+
+    # --- Summary --------------------------------------------------------------------------------------
+    - name: Summary
+      ansible.builtin.debug:
+        msg:
+          - "Argo CD UI:        https://{{ bootstrap_traefik_ip.stdout }}/argocd   (self-signed certificate)"
+          - "  user admin, initial password: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d"
+          - "  CLI login:       argocd login {{ bootstrap_traefik_ip.stdout }} --grpc-web --grpc-web-root-path /argocd --insecure --username admin"
+          - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
+          - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
+          - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
