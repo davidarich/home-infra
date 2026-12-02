@@ -1,3 +1,5 @@
 # Files executed or parsed inside Linux guests must keep LF endings (core.autocrlf would convert them).
 *.sh             text eol=lf
 packer/**/http/* text eol=lf
+*.tftpl          text eol=lf
+ansible/inventory/tofu*.yml text eol=lf
