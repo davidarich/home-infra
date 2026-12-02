@@ -1,2 +1,2 @@
 # Variables applied to every host.
-ansible_user: root
+# Connection users are set per group: proxmox.yml (root) and the generated tofu.yml (ansible).
