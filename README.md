@@ -430,7 +430,7 @@ Kubespray checkout.
 
 **Kubespray pin:** no released Kubespray supports Kubernetes 1.37 yet, so `requirements.yml` pins a master commit whose
 upstream CI passed. Only move the pin to such commits, and switch to the `v2.33.0` tag once it is released. When
-moving it: update `version:` in `requirements.yml`, copy the new commit's `requirements.txt`, re-run both installs,
+moving it: update `version:` in `requirements.yml`, copy the new commit's `requirements.txt` (keep our extra `distlib` line), re-run both installs,
 then run `upgrade.yml`.
 
 Settings live in `inventory/group_vars/k8s_cluster/` (all clusters) and `inventory/group_vars/k8s_c01.yml` (this
