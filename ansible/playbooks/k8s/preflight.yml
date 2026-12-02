@@ -28,9 +28,27 @@
       ansible.builtin.wait_for_connection:
         timeout: 600
 
+    # Exit code 0 = done, 1 = failed, 2 = done with recoverable errors (e.g. deprecation notices).
+    # Proxmox-generated user-data triggers a DEPRECATED notice ('user' as a string), so rc 2 is expected
+    # and fine; only rc 1 or entries under "errors" fail the check.
     - name: Wait for cloud-init to finish
       ansible.builtin.command: cloud-init status --wait
+      register: preflight_cloud_init_wait
       changed_when: false
+      failed_when: preflight_cloud_init_wait.rc not in [0, 2]
+
+    - name: Check cloud-init finished without errors
+      ansible.builtin.command: cloud-init status --format json
+      register: preflight_cloud_init
+      changed_when: false
+      failed_when: >-
+        preflight_cloud_init.rc not in [0, 2]
+        or (preflight_cloud_init.stdout | from_json).errors | length > 0
+
+    - name: Show cloud-init recoverable errors (informational)
+      ansible.builtin.debug:
+        msg: "{{ (preflight_cloud_init.stdout | from_json).recoverable_errors }}"
+      when: (preflight_cloud_init.stdout | from_json).recoverable_errors | length > 0
 
     - name: DNS resolves external names
       ansible.builtin.command: getent hosts deb.debian.org
