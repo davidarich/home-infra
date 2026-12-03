@@ -1,4 +1,4 @@
-# Step "build": build the Dockerfile with BuildKit (rootless, daemonless: buildkitd runs only for this build) and
+# Step "build": build the Dockerfile (stage $TARGET if set) with BuildKit (rootless, daemonless: buildkitd runs only for this build) and
 # push <registry>/<image>:<short commit> and :<branch>. Layer cache: <registry>/<image>:buildcache.
 # Writes /tmp/image and /tmp/digest - the step's outputs.
 set -eu
@@ -16,7 +16,7 @@ buildctl-daemonless.sh build \
   --frontend dockerfile.v0 \
   --local context="$ctx" \
   --local dockerfile="$(dirname "$dockerfile")" \
-  --opt filename="$(basename "$dockerfile")" \
+  --opt filename="$(basename "$dockerfile")"   ${TARGET:+--opt "target=$TARGET"} \
   --opt label:org.opencontainers.image.source="https://github.com/$REPO" \
   --opt label:org.opencontainers.image.revision="$COMMIT" \
   --output "type=image,\"name=$REGISTRY/$IMAGE:$tag,$REGISTRY/$IMAGE:$moving\",push=true" \

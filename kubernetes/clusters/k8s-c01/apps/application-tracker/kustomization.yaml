@@ -1,0 +1,50 @@
+# application-tracker on k8s-c01: https://tracker.daveri.ch (site, /api/) and https://mcp.tracker.daveri.ch (MCP).
+# Base: the app repo's kubernetes/ folder at one commit, adapted by kubernetes/apps/application-tracker (Component).
+#
+# Release a new version: once its three images are built (application-tracker-builds; argo list -n workflows or
+# verify.yml), set the commit below - the full SHA in the base URL and the short one (7 characters) as all three
+# image tags - then commit and push. Manifests and images then always come from the same commit.
+#
+# Hostnames: DNS records tracker.daveri.ch and mcp.tracker.daveri.ch -> 192.168.1.205 (Traefik). Certificate:
+# Let's Encrypt, renewed by hand with ansible/playbooks/k8s/tls-seal-cert.yml (verify.yml warns 14 days ahead).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - https://github.com/davidarich/application-tracker//kubernetes?ref=e9343eb5743ccd3891a49bad77d132711011b398
+  # DJANGO_SECRET_KEY: ansible/playbooks/k8s/seal-app-secret.yml
+  - app-tracker-secrets-sealedsecret.yaml
+  # TLS certificate for both hostnames: ansible/playbooks/k8s/tls-seal-cert.yml
+  - app-tracker-tls-sealedsecret.yaml
+components:
+  - ../../../../apps/application-tracker
+images:
+  - name: app-tracker
+    newName: 192.168.1.209/app-tracker
+    newTag: e9343eb
+  - name: app-tracker-api
+    newName: 192.168.1.209/app-tracker-api
+    newTag: e9343eb
+  - name: app-tracker-mcp
+    newName: 192.168.1.209/app-tracker-mcp
+    newTag: e9343eb
+configMapGenerator:
+  - name: app-tracker-config
+    behavior: merge
+    literals:
+      - DJANGO_ALLOWED_HOSTS=tracker.daveri.ch,mcp.tracker.daveri.ch,localhost
+      - DJANGO_OAUTH_ISSUER=https://tracker.daveri.ch
+      - DJANGO_MCP_RESOURCE_URL=https://mcp.tracker.daveri.ch/mcp
+patches:
+  - target:
+      kind: Ingress
+      name: app-tracker
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts
+        value: [tracker.daveri.ch, mcp.tracker.daveri.ch]
+      - op: replace
+        path: /spec/rules/0/host
+        value: tracker.daveri.ch
+      - op: replace
+        path: /spec/rules/1/host
+        value: mcp.tracker.daveri.ch

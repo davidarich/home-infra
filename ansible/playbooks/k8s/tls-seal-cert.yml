@@ -1,0 +1,175 @@
+---
+# Seal a TLS certificate obtained by hand - Let's Encrypt via certbot's manual DNS challenge - for an app's Ingress.
+# For domains whose DNS host has no API (so cert-manager can't do the DNS challenge). Renew by hand: the certificate
+# lasts at most 90 days (Let's Encrypt is shortening this), and verify.yml fails 14 days before it expires.
+# Run on the jumpbox, from ansible/:
+#   ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=application-tracker -e app_namespace=app-tracker \
+#     -e secret=app-tracker-tls -e domains=tracker.daveri.ch,mcp.tracker.daveri.ch
+#
+# app           - the app's cluster overlay, kubernetes/clusters/<cluster>/apps/<app>/ (the SealedSecret is written there)
+# app_namespace - the namespace of the Ingress
+# secret        - the TLS Secret's name (the Ingress's tls[].secretName)
+# domains       - comma-separated hostnames on the certificate; the first one names it (certbot's certificate name)
+#
+# 1. Installs certbot. If there's no certificate yet, or it expires within renew_days (30), stops and prints the
+#    certbot command to run - interactive: it shows a TXT record per hostname (_acme-challenge.<hostname>) to add at
+#    the DNS host and waits until you confirm. Add them, wait a minute, confirm; afterwards delete them.
+#    Certificates and the account key: ansible/inventory/credentials/letsencrypt/ (git-ignored).
+# 2. Seals Secret <secret> (type kubernetes.io/tls) into kubernetes/clusters/<cluster>/apps/<app>/<secret>-sealedsecret.yaml
+#    - when that file doesn't hold this certificate yet (its fingerprint is in the file's header) or -e reseal=true.
+# 3. Does NOT commit: commit and push from the jumpbox. Traefik picks the new certificate up on its own.
+
+- name: Seal a TLS certificate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    reseal: false
+    renew_days: 30
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    certbot_dir: "{{ (playbook_dir ~ '/../../inventory/credentials') | realpath }}/letsencrypt"
+    domain_list: "{{ domains.split(',') | map('trim') | reject('equalto', '') | list }}"
+    cert_dir: "{{ certbot_dir }}/live/{{ domain_list[0] }}"
+    overlay_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/apps/{{ app }}"
+    sealed_file: "{{ overlay_dir }}/{{ secret }}-sealedsecret.yaml"
+    kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
+    certbot_command: >-
+      certbot certonly --manual --preferred-challenges dns --cert-name {{ domain_list[0] }}
+      {{ domain_list | map('regex_replace', '^', '-d ') | join(' ') }}
+      --config-dir {{ certbot_dir }} --work-dir /tmp/certbot --logs-dir /tmp/certbot
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - app is defined and app is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+          - app_namespace is defined and app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+          - secret is defined and secret is match('^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$')
+          - domains is defined and domain_list | length > 0
+          - domain_list | select('match', '^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$') | list | length == domain_list | length
+        fail_msg: >-
+          Usage: -e app=<overlay folder> -e app_namespace=<namespace> -e secret=<TLS Secret name>
+          -e domains=<host1,host2> (lowercase hostnames).
+
+    - name: Check that the app's cluster overlay exists
+      ansible.builtin.stat:
+        path: "{{ overlay_dir }}"
+      register: tlsseal_overlay
+      failed_when: not tlsseal_overlay.stat.isdir | default(false)
+
+    - name: Check that kubeseal is installed (run argocd-bootstrap.yml first)
+      ansible.builtin.stat:
+        path: "{{ kubeseal }}"
+      register: tlsseal_kubeseal
+      failed_when: not tlsseal_kubeseal.stat.exists
+
+    - name: Install certbot
+      ansible.builtin.apt:
+        name: certbot
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      become: true
+
+    - name: Create the certbot directory
+      ansible.builtin.file:
+        path: "{{ certbot_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Read the certificate
+      ansible.builtin.shell: |
+        set -o pipefail
+        f={{ cert_dir | quote }}/fullchain.pem
+        [ -r "$f" ] || { echo missing; exit 0; }
+        openssl x509 -in "$f" -noout -checkend {{ (renew_days | int) * 86400 }} >/dev/null && echo ok || echo renew
+        openssl x509 -in "$f" -noout -enddate | cut -d= -f2
+        openssl x509 -in "$f" -noout -fingerprint -sha256 | cut -d= -f2
+        openssl x509 -in "$f" -noout -ext subjectAltName | tail -n +2 | tr -d ' ' | tr ',' '\n' | sed 's/^DNS://' | sort | paste -sd,
+      args:
+        executable: /bin/bash
+      register: tlsseal_cert
+      changed_when: false
+
+    - name: Stop - get or renew the certificate first
+      ansible.builtin.fail:
+        msg:
+          - "{{ 'No certificate yet in ' ~ cert_dir if tlsseal_cert.stdout_lines[0] == 'missing' else
+                'The certificate expires on ' ~ tlsseal_cert.stdout_lines[1] ~ ' (within ' ~ renew_days ~ ' days)' }}."
+          - "Run (interactive; add the TXT records it shows at the DNS host, wait a minute, then confirm):"
+          - "  {{ certbot_command }}"
+          - "then run this playbook again. To seal the current certificate anyway: -e renew_days=0"
+      when: tlsseal_cert.stdout_lines[0] in ['missing', 'renew']
+
+    - name: Check that the certificate covers every hostname
+      ansible.builtin.assert:
+        that: domain_list | difference(tlsseal_cert.stdout_lines[3].split(',')) | length == 0
+        fail_msg: >-
+          The certificate is for {{ tlsseal_cert.stdout_lines[3] }}, not all of {{ domain_list | join(',') }}.
+          Re-issue it: {{ certbot_command }}
+
+    - name: Check whether the SealedSecret already holds this certificate
+      ansible.builtin.command:
+        argv: [grep, -qF, "{{ tlsseal_cert.stdout_lines[2] }}", "{{ sealed_file }}"]
+      register: tlsseal_current
+      changed_when: false
+      failed_when: tlsseal_current.rc > 2 # 0 = this certificate, 1 = another one, 2 = no file
+
+    - name: Read the certificate and key files
+      ansible.builtin.slurp:
+        src: "{{ cert_dir }}/{{ item }}"
+      loop: [fullchain.pem, privkey.pem]
+      register: tlsseal_files
+      no_log: true
+      when: tlsseal_current.rc != 0 or reseal | bool
+
+    - name: Seal the TLS Secret with the cluster's key
+      ansible.builtin.command:
+        argv: ["{{ kubeseal }}", --controller-namespace, sealed-secrets, --controller-name, sealed-secrets-controller, --format, yaml]
+        stdin: "{{ tlsseal_secret | to_json }}"
+      vars:
+        tlsseal_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "{{ secret }}"
+            namespace: "{{ app_namespace }}"
+          type: kubernetes.io/tls
+          data:
+            tls.crt: "{{ tlsseal_files.results[0].content }}"
+            tls.key: "{{ tlsseal_files.results[1].content }}"
+      register: tlsseal_output
+      no_log: true
+      when: tlsseal_current.rc != 0 or reseal | bool
+
+    - name: Write the SealedSecret into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ sealed_file }}"
+        content: |
+          # Encrypted TLS certificate for {{ domain_list | join(', ') }} (Secret {{ secret }}, namespace {{ app_namespace }}).
+          # Expires {{ tlsseal_cert.stdout_lines[1] }} - renew by hand: see ansible/playbooks/k8s/tls-seal-cert.yml.
+          # SHA-256 fingerprint {{ tlsseal_cert.stdout_lines[2] }}
+          # Generated by tls-seal-cert.yml - only the cluster's Sealed Secrets controller can decrypt it. The certificate
+          # and key stay on the jumpbox: ansible/inventory/credentials/letsencrypt/
+          # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
+          {{ tlsseal_output.stdout | from_yaml | combine(tlsseal_extra, recursive=true) | to_nice_yaml(indent=2) }}
+        mode: "0644"
+      vars:
+        tlsseal_extra:
+          metadata:
+            annotations:
+              argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+      when: tlsseal_output is changed
+
+    - name: Next steps
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['Written: ' ~ (sealed_file | relpath(repo_root)) ~ ' (certificate expires ' ~ tlsseal_cert.stdout_lines[1] ~ ').',
+              'Reference it in kubernetes/clusters/' ~ cluster ~ '/apps/' ~ app ~ '/kustomization.yaml (resources:) if it '
+              ~ 'isn''t yet, then commit and push from the jumpbox. Delete the _acme-challenge TXT records at the DNS host.']
+             if tlsseal_output is changed else
+             ['Nothing to do: ' ~ (sealed_file | relpath(repo_root)) ~ ' holds the current certificate (expires '
+              ~ tlsseal_cert.stdout_lines[1] ~ ').'] }}

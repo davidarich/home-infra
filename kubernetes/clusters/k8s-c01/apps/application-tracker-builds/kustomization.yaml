@@ -1,0 +1,5 @@
+# application-tracker's image builds on k8s-c01 (the registry address comes from the image-builds ConfigMap).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../apps/application-tracker-builds

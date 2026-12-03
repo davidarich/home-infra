@@ -8,9 +8,9 @@
 #
 # Use it from a CronWorkflow (polling, e.g. every 5 minutes - only new commits cause a build) or run it directly:
 #   argo submit -n workflows --from clusterworkflowtemplate/image-build \
-#     -p repo=<owner>/<repo> -p image=<name> [-p context=<dir>] [-p dockerfile=<file>] [-p branch=main] [-p force=true]
-# The repo must be readable by the GitHub App (installed on it - public repos too); the token is limited to that
-# one repo and read-only. Pushes as registry user "ci" (no delete).
+#     -p repo=<owner>/<repo> -p image=<name> [-p context=<dir>] [-p dockerfile=<file>] [-p target=<stage>] #     [-p branch=main] [-p force=true]
+# Public repos are cloned anonymously. Private repos need the GitHub App installed on them; its token is limited to
+# that one repo and read-only. Pushes as registry user "ci" (no delete).
 #
 # Security: BuildKit runs as an unprivileged user (uid 1000) but needs seccomp and AppArmor "Unconfined" for its
 # user namespaces - on the build container only. No privileged containers, no host mounts.
@@ -35,6 +35,9 @@ spec:
       - name: dockerfile
         value: Dockerfile
         description: Dockerfile, relative to the context
+      - name: target
+        value: ""
+        description: Dockerfile stage to build (multi-stage builds); empty = the last stage
       - name: branch
         value: main
         description: Branch to build; also pushed as a moving tag (/ replaced by -)
@@ -186,6 +189,8 @@ spec:
             value: "{{workflow.parameters.branch}}"
           - name: REGISTRY
             value: "{{workflow.parameters.registry}}"
+          - name: TARGET
+            value: "{{workflow.parameters.target}}"
           - name: COMMIT
             value: "{{inputs.parameters.commit}}"
           - name: DOCKER_CONFIG # push login (registry user "ci")

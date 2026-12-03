@@ -1,8 +1,16 @@
-# Sourced: . /scripts/github-auth.sh <owner/name>
-# Gets a 1-hour GitHub token, read-only and limited to that one repo, from the GitHub App (Secret github-app at
-# /github-app) and configures git to send it - via environment variables, so it never appears in a command line,
-# a URL or the workflow's outputs.
+# Sourced (bash): . /scripts/github-auth.sh <owner/name>
+# Public repo (readable anonymously): nothing to do - git clones it without a token, so the GitHub App doesn't need
+# to be installed on public repos.
+# Private repo: gets a 1-hour GitHub token, read-only and limited to that one repo, from the GitHub App (Secret
+# github-app at /github-app) and configures git to send it - via environment variables, so it never appears in a
+# command line, a URL or the workflow's outputs.
 _repo=${1:?usage: . github-auth.sh <owner/name>}
+# GitHub answers 401 for private (or missing) repos; no prompt, no credential helper, so that fails quickly.
+if GIT_TERMINAL_PROMPT=0 git -c credential.helper= ls-remote --quiet "https://github.com/$_repo.git" HEAD >/dev/null 2>&1; then
+  echo "$_repo is public: no token needed"
+  unset _repo
+  return 0
+fi
 _b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 _now=$(date +%s)
 _header=$(printf '{"alg":"RS256","typ":"JWT"}' | _b64url)

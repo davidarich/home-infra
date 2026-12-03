@@ -54,7 +54,8 @@ home-infra/
 │   │   ├── site.yml              # Connectivity check
 │   │   ├── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
 │   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup,
-│   │   │                         #   argocd-github-app-seal, postgres-seal-app, verify
+│   │   │                         #   argocd-github-app-seal, postgres-seal-app, seal-app-secret, tls-seal-cert,
+│   │   │                         #   verify
 │   │   └── maintenance/          # grow-root-fs
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
@@ -62,12 +63,12 @@ home-infra/
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
     │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
     │                             #   public-apps-access, valkey, cloudnative-pg, postgres, reflector
-    ├── apps/                     # Reusable bases of public applications (none yet)
+    ├── apps/                     # Reusable bases of public applications: application-tracker (+ -builds)
     └── clusters/
         └── k8s-c01/
             ├── applications/     # One Argo CD Application per platform component and per public app, plus
             │                     #   root.yaml (app of apps, created by argocd-bootstrap.yml, then self-managed)
-            ├── apps/             # This cluster's overlays of kubernetes/apps/* (none yet)
+            ├── apps/             # This cluster's overlays of kubernetes/apps/*
             └── platform/         # This cluster's overlays of kubernetes/platform/*
 ```
 
@@ -481,7 +482,7 @@ Playbooks (run from `ansible/`, with the virtualenv active):
 | `ansible-playbook playbooks/k8s/scale.yml -b --limit <node>` | Add a worker node after adding it in OpenTofu |
 | `ansible-playbook playbooks/k8s/upgrade.yml -b` | Upgrade after raising `kube_version` (one minor version at a time) |
 | `ansible-playbook playbooks/k8s/remove-node.yml -b -e node=<node>` | Drain and remove a node (asks for confirmation) |
-| `ansible-playbook playbooks/k8s/verify.yml` | Read-only health check: nodes, API server, etcd, workloads, pods, Argo CD apps, LoadBalancer IPs, HTTPS endpoints, certificates, SealedSecrets, trust bundles, volumes, PostgreSQL, Valkey, image builds. PASS/FAIL/SKIP per check; fails if any check failed. Run it after a rebuild, restart or upgrade |
+| `ansible-playbook playbooks/k8s/verify.yml` | Read-only health check: nodes, API server, etcd, workloads, pods, Argo CD apps, LoadBalancer IPs, HTTPS endpoints, TLS certificates of Ingress hostnames (fails 14 days before expiry), cert-manager certificates, SealedSecrets, trust bundles, volumes, PostgreSQL, Valkey, image builds. PASS/FAIL/SKIP per check; fails if any check failed. Run it after a rebuild, restart or upgrade |
 | `ansible-playbook playbooks/k8s/etcd-backup.yml -b` | Snapshot etcd and archive the cluster PKI to `ansible/backups/etcd/k8s-c01/` (keeps 14) |
 | `ansible-playbook playbooks/k8s/reset.yml -b` | **Destructive:** wipes Kubernetes and all workloads from every node (asks for confirmation) |
 
@@ -898,14 +899,15 @@ Container images are built inside `k8s-c01` by Argo Workflows and pushed to Zot 
 | ClusterWorkflowTemplate `image-build` (check → build), its scripts, settings ConfigMap `image-builds` | `kubernetes/platform/image-builds/` |
 | Registry address, credentials (SealedSecrets `github-app`, `registry-ci`) | `kubernetes/clusters/k8s-c01/platform/image-builds/` |
 | Registry CA for the builds (ConfigMap `cluster-ca` in `workflows`) | trust-manager, `kubernetes/clusters/k8s-c01/platform/trust-manager/` |
-| What to build: one CronWorkflow per image | `home-infra-private` (`kubernetes/apps/builds/`) – or anywhere Argo CD deploys to `workflows` |
+| What to build: one CronWorkflow per image | `home-infra-private` (`kubernetes/apps/builds/`), `kubernetes/apps/<app>-builds/` here for public apps – or anywhere Argo CD deploys to `workflows` |
 
 **How a build works** (namespace `workflows`):
 
-1. **check** (`buildpack-deps:trixie-scm`): gets a 1-hour token from the GitHub App, read-only and limited to the one
-   repo; clones it without file contents and finds the commit that last changed the build context or Dockerfile on
+1. **check** (`buildpack-deps:trixie-scm`): for a private repo, gets a 1-hour token from the GitHub App, read-only and
+   limited to the one repo (public repos are cloned anonymously); clones it without file contents and finds the commit that last changed the build context or Dockerfile on
    the branch. If `192.168.1.209/<image>:<short commit>` already exists, it stops – nothing to do.
-2. **build** (`moby/buildkit:v0.35.1-rootless`): checks out exactly that commit, builds the Dockerfile and pushes
+2. **build** (`moby/buildkit:v0.35.1-rootless`): checks out exactly that commit, builds the Dockerfile (or one stage
+   of it, parameter `target`) and pushes
    `:<short commit>` (what manifests should use) and `:<branch>` (a moving tag, e.g. `:main`, for quick tests).
    The layer cache is kept in Zot as `:buildcache`, so unchanged layers aren't rebuilt.
 
@@ -917,15 +919,16 @@ Container images are built inside `k8s-c01` by Argo Workflows and pushed to Zot 
   manifest, commit, push – Argo CD rolls it out. The build's output parameter `image` shows the new tag.
 - **Security:** BuildKit runs as an unprivileged user (uid 1000) with seccomp/AppArmor `Unconfined` on the build
   container only (it needs user namespaces) – no privileged containers or host mounts. It pushes as registry user
-  `ci`, which can't delete. The GitHub token can only read the repo being built. Anyone who can create workflows in
+  `ci`, which can't delete. The GitHub token can only read the (private) repo being built. Anyone who can create workflows in
   `workflows` (the UI admin, Argo CD apps deploying there) can use both credentials.
 - Resources per build: 250m CPU / 512 MiB requested, 1.5 GiB memory limit, up to 10 GiB scratch space on the node.
 
 ### Adding an image
 
-1. The source repo must be readable by the GitHub App: add it to the App's installation (GitHub: Settings >
+1. A **private** source repo must be readable by the GitHub App: add it to the App's installation (GitHub: Settings >
    Applications > Installed GitHub Apps > Configure). The build token is fetched at build time – no re-sealing needed
    (re-seal only if Argo CD should also deploy manifests from that repo, see [Private applications](#private-applications)).
+   **Public** repos need nothing: they're cloned without a token, and the App doesn't need access to them.
 2. Add a CronWorkflow (copy `kubernetes/apps/builds/hello.yaml` in `home-infra-private`):
 
    ```yaml
@@ -946,6 +949,7 @@ Container images are built inside `k8s-c01` by Argo Workflows and pushed to Zot 
            - {name: image, value: <image>}         # -> 192.168.1.209/<image>
            - {name: context, value: "."}           # optional: build context (directory in the repo)
            - {name: dockerfile, value: Dockerfile} # optional: relative to the context
+           - {name: target, value: web}            # optional: Dockerfile stage (one CronWorkflow per stage/image)
            - {name: branch, value: main}           # optional
    ```
 
@@ -1088,6 +1092,54 @@ It guards against mistakes rather than securing anything: whoever can push here 
 
 Keep public and private apps in separate namespaces – Argo CD warns (`SharedResourceWarning`) when two
 Applications manage the same resource.
+
+An app whose own repo has Kustomize manifests can use them as a **remote base** instead (pinned to a commit), with
+`kubernetes/apps/<app>/` as a Kustomize `Component` of homelab patches – as application-tracker does. The project's
+source restriction only covers the Application's repo (this one); the remote base is fetched by Argo CD's repo server
+from GitHub on each render.
+
+**App secrets** (sealed, in the cluster overlay): database credentials from `postgres-seal-app.yml`
+([PostgreSQL](#postgresql)); random values such as a framework's secret key from
+`ansible-playbook playbooks/k8s/seal-app-secret.yml -e app=<overlay> -e app_namespace=<ns> -e secret=<name> -e keys=<KEY1,KEY2>`
+(values kept in `ansible/inventory/credentials/apps-k8s-c01/`); TLS certificates for public hostnames from
+`tls-seal-cert.yml` (below).
+
+**Public hostnames and certificates:** the Ingress uses Traefik (`ingressClassName: traefik`, the `websecure`
+entrypoint annotations) and a DNS record per hostname pointing at `192.168.1.205`. The domain's DNS host (domains.ch)
+has no API, so cert-manager can't get Let's Encrypt certificates for it: they're issued and renewed **by hand** on the
+jumpbox with certbot's manual DNS challenge and sealed into the overlay:
+
+```sh
+cd ~/home-infra/ansible
+ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=<overlay> -e app_namespace=<ns> -e secret=<tls secret> -e domains=<host1,host2>
+# No certificate yet, or it expires within 30 days: it stops and prints the certbot command. Run that - it shows one
+# TXT record per hostname (_acme-challenge.<host>) to add at the DNS host and waits; add them, wait a minute,
+# confirm. Run the playbook again: it seals the certificate. Then commit and push; delete the TXT records.
+```
+
+Certificates last at most 90 days (Let's Encrypt is shortening this); `verify.yml` fails when one has fewer than 14
+days left, so run it regularly. Moving the domain's DNS to a host with an API (e.g. Cloudflare) would let
+cert-manager renew automatically.
+
+### application-tracker
+
+[application-tracker](https://github.com/davidarich/application-tracker) (public): the web app, its JSON API and its
+MCP server – https://tracker.daveri.ch and https://mcp.tracker.daveri.ch – with its database `apptracker` in pg-main.
+
+| Piece | Where |
+|---|---|
+| Image builds: CronWorkflows `build-app-tracker`, `-api`, `-mcp` (Dockerfile targets web, api, mcp) | `kubernetes/apps/application-tracker-builds/` |
+| Homelab patches (Component): Postgres URL, migrate Job as an Argo CD sync hook, uploads on local-path (1 web pod), replicas, Traefik | `kubernetes/apps/application-tracker/` |
+| Base (the app repo's `kubernetes/` at one commit), images, hostnames, sealed `app-tracker-secrets` and `app-tracker-tls` | `kubernetes/clusters/k8s-c01/apps/application-tracker/` |
+| Database role/credentials (`pg-apptracker`, mirrored into `app-tracker`) | `kubernetes/clusters/k8s-c01/platform/postgres/` |
+
+**Releasing a version:** push to the app repo; within about 15 minutes all three images are built with the commit's
+short SHA as tag (`argo -n workflows list`, or `verify.yml`). Then set that commit in the cluster overlay's
+`kustomization.yaml` – the full SHA in the base URL, the short one as the three image tags – commit and push. Argo CD
+runs the migrations (the sync hook) before it updates the pods.
+
+**First account:** `kubectl -n app-tracker exec -it deploy/app-tracker-web -- python manage.py createsuperuser`.
+Uploads (resumes, photos) are on a local-path volume on one worker, like Postgres without backups.
 
 ## Private applications
 

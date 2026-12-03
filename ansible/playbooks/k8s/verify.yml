@@ -7,7 +7,8 @@
 # Every check runs, even after one fails; the summary at the end lists each as PASS / FAIL / SKIP (component not
 # installed) and the playbook fails if any check failed. Checks:
 #   nodes, API server, etcd, workloads, pods, Argo CD Applications, LoadBalancer IPs, HTTPS endpoints (Argo CD,
-#   Argo Workflows, registry with the cluster CA), certificates, SealedSecrets, trust bundles, volumes,
+#   Argo Workflows, registry with the cluster CA), TLS certificates of Ingress hostnames (trusted, matching, days
+#   left), cert-manager certificates, SealedSecrets, trust bundles, volumes,
 #   PostgreSQL (CloudNativePG), Valkey, image builds (last run of each CronWorkflow).
 # Pods ended by a node shutdown ("terminated in response to imminent node shutdown") are leftovers, not failures:
 # they are counted in the pods check and can be removed with
@@ -45,6 +46,8 @@
     kubectl: "{{ artifacts_dir }}/kubectl"
     # The registry's fixed LoadBalancer IP (MetalLB pool "registry", see inventory/group_vars/k8s_c01.yml).
     registry_address: 192.168.1.209
+    # TLS check: fail when an Ingress hostname's certificate expires in fewer days.
+    tls_min_days: 14
     # Each check is a bash script: exit 0 = PASS, 1 = FAIL, 3 = SKIP; its output is the detail shown in the summary.
     # Most read "kubectl get ... -o json" into a temp file and evaluate it with Python.
     verify_checks:
@@ -191,6 +194,39 @@
           if {{ kubectl }} get namespace zot >/dev/null 2>&1; then
             check "Registry (cluster CA verified)" "https://{{ registry_address }}/v2/" 200 --cacert "$ca"
           fi
+          exit $rc
+
+      # Every hostname in an Ingress's tls: section, asked for through Traefik (SNI): the certificate must match the
+      # hostname and be trusted (public CAs or the cluster CA), the app must answer, and the certificate must have at
+      # least tls_min_days left - the reminder for certificates renewed by hand (tls-seal-cert.yml).
+      - name: TLS certificates (Ingress hostnames)
+        script: |
+          traefik=$({{ kubectl }} -n traefik get service traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+          [ -n "$traefik" ] || { echo "no Traefik LoadBalancer IP"; exit 1; }
+          hosts=$({{ kubectl }} get ingress -A -o jsonpath='{range .items[*]}{range .spec.tls[*]}{range .hosts[*]}{@}{"\n"}{end}{end}{end}' | sort -u)
+          [ -n "$hosts" ] || { echo "no Ingress with TLS hostnames"; exit 3; }
+          bundle=$(mktemp); trap 'rm -f "$bundle"' EXIT
+          { cat /etc/ssl/certs/ca-certificates.crt
+            {{ kubectl }} -n cert-manager get secret {{ cluster }}-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d; } > "$bundle"
+          rc=0; n=0; soonest=; lines=()
+          for h in $hosts; do
+            n=$((n + 1))
+            pem=$(openssl s_client -connect "$traefik:443" -servername "$h" </dev/null 2>/dev/null | openssl x509 2>/dev/null)
+            if [ -z "$pem" ]; then lines+=("$h: no certificate"); rc=1; continue; fi
+            if ! openssl x509 -noout -checkhost "$h" <<<"$pem" | grep -q 'does match'; then
+              lines+=("$h: the certificate doesn't match (Traefik's default? check the Ingress's TLS Secret)"); rc=1; continue
+            fi
+            days=$(( ($(date -d "$(openssl x509 -noout -enddate <<<"$pem" | cut -d= -f2)" +%s) - $(date +%s)) / 86400 ))
+            issuer=$(openssl x509 -noout -issuer <<<"$pem" | sed 's/.*CN *= *//')
+            code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' --cacert "$bundle" --resolve "$h:443:$traefik" "https://$h/")
+            line="$h: $days days left ($issuer), HTTP $code"
+            if [ "$days" -lt {{ tls_min_days }} ]; then line="$line - renew it (under {{ tls_min_days }} days)"; rc=1; fi
+            if [ "$code" = 000 ]; then line="$line - not trusted or no answer"; rc=1; elif [ "$code" -ge 500 ]; then rc=1; fi
+            lines+=("$line")
+            if [ -z "$soonest" ] || [ "$days" -lt "$soonest" ]; then soonest=$days; fi
+          done
+          echo "$n hostname(s), soonest expiry in ${soonest:-?} days"
+          for l in "${lines[@]}"; do echo "  $l"; done
           exit $rc
 
       - name: Certificates (cert-manager)
