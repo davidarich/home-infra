@@ -1,0 +1,16 @@
+# trust-manager base: copies CA certificates into ConfigMaps in the namespaces that ask for them (Helm chart,
+# pinned, Bundle CRD included). Runs in cert-manager's namespace, which is also its "trust namespace" - the only
+# namespace it reads source Secrets from. Bundles are cluster-specific and live in
+# kubernetes/clusters/<cluster>/platform/trust-manager.
+# Needs cert-manager (its webhook certificate is issued by cert-manager).
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: cert-manager
+helmCharts:
+  - name: trust-manager
+    repo: https://charts.jetstack.io
+    version: v0.26.0
+    releaseName: trust-manager
+    namespace: cert-manager
+    valuesFile: values.yaml

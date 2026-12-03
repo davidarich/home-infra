@@ -5,7 +5,10 @@ metadata:
   name: argo-workflows
 ---
 # Where workflows (and their pods) run - controller.workflowNamespaces in values.yaml.
+# The label makes trust-manager put the cluster CA here (ConfigMap cluster-ca), e.g. for image builds pushing to Zot.
 apiVersion: v1
 kind: Namespace
 metadata:
   name: workflows
+  labels:
+    home-infra/cluster-ca: "true"

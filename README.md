@@ -59,8 +59,9 @@ home-infra/
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
 └── kubernetes/                   # GitOps (Argo CD)
-    ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, sealed-secrets, local-path-provisioner, zot,
-    │                             #   argo-workflows, private-apps-access, public-apps-access
+    ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
+    │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
+    │                             #   public-apps-access
     ├── apps/                     # Reusable bases of public applications (none yet)
     └── clusters/
         └── k8s-c01/
@@ -544,7 +545,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, public apps, the private apps repo, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, public apps, the private apps repo, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -577,9 +578,11 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | Traefik | Helm chart 43.0.0 / Traefik v3.8.0 | LoadBalancer `192.168.1.205` (MetalLB pool `traefik`), HTTP→HTTPS redirect, default IngressClass, 2 replicas on the workers |
 | local-path-provisioner | v0.0.37 (upstream manifest) | Default StorageClass `local-path`: volumes as folders under `/opt/local-path-provisioner` on a worker |
 | cert-manager | Helm chart v1.21.3 | Cluster CA (ClusterIssuer `k8s-c01-ca`) and automatically renewed certificates |
+| trust-manager | Helm chart v0.26.0 | Bundle `cluster-ca`: the CA certificate as ConfigMap `cluster-ca` (key `ca.crt`) in every namespace labelled `home-infra/cluster-ca: "true"` |
 | Sealed Secrets | Helm chart 2.22.0 / controller v0.41.2 | Encrypted secrets in git – see [Secrets in git](#secrets-in-git-sealed-secrets) |
 | Zot | Helm chart 0.1.136 / Zot v2.1.23 | Container registry at `https://192.168.1.209` – see [Container registry](#container-registry-zot) |
 | Argo Workflows | Helm chart 2.0.20 / Argo Workflows v4.1.7 | `https://192.168.1.205/workflows/` – see [Argo Workflows](#argo-workflows) |
+| image-builds | ClusterWorkflowTemplate `image-build`, BuildKit v0.35.1 (rootless) | Builds images from GitHub repos and pushes them to Zot – see [In-cluster image builds](#in-cluster-image-builds) |
 | private-apps-access | Argo CD projects + GitHub App repository credentials | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
 | public-apps-access | Argo CD project `apps` | Limits for public apps declared here – see [Applications](#applications) |
 
@@ -690,15 +693,16 @@ git-ignored). To change it, edit or delete the file and re-run `argocd-bootstrap
 | | |
 |---|---|
 | Pull | Anonymous – nodes and anyone on the LAN; no `imagePullSecrets` needed in the cluster |
-| Push | User `admin`, password in `ansible/inventory/credentials/registry-k8s-c01/push-password.txt` (jumpbox); committed to git only as a SealedSecret |
+| Push | User `admin` (also delete), password in `ansible/inventory/credentials/registry-k8s-c01/push-password.txt` (jumpbox). User `ci` (push and overwrite, no delete) for [in-cluster builds](#in-cluster-image-builds), `ci-password.txt`. Committed to git only as SealedSecrets |
 | TLS | Certificate from cert-manager (ClusterIssuer `k8s-c01-ca`), 90 days, renewed automatically; Zot reloads it without a restart |
 | Node trust | `node-ca-sync` DaemonSet copies the CA to `/etc/containerd/certs.d/192.168.1.209/ca.crt` on every node; Kubespray's `containerd_registries_mirrors` writes the matching `hosts.toml` |
 | Storage | 30 GiB local-path volume on one worker (`/opt/local-path-provisioner`) – the registry pod runs on that worker |
-| Cleanup | Retention: the 10 most recently pushed tags per repository are kept; untagged manifests are deleted after 24h; garbage collection runs hourly |
+| Cleanup | Retention, per repository: a tag is kept if it is `main` or `buildcache` (in-cluster builds), among the 10 most recently pushed, **or** pulled in the last 90 days (so a deployed older image survives); other tags and untagged manifests are deleted after 24h; garbage collection runs hourly |
 | UI | `https://192.168.1.209/` |
 
 Images live on a worker's disk, not in git – after a cluster rebuild the registry is empty, so images must be
-rebuildable from source (re-push, or later a CI pipeline).
+rebuildable from source (re-push, or let the [in-cluster builds](#in-cluster-image-builds) rebuild them – run them
+with `force=true` after a rebuild).
 
 ### Setup
 
@@ -706,11 +710,14 @@ Argo CD deploys Zot, its certificate (cert-manager) and `node-ca-sync`. Two play
 
 ```sh
 cd ~/home-infra/ansible
-# Once (and to change the password): generate the push password and seal it into
-# kubernetes/clusters/k8s-c01/platform/zot/htpasswd-sealedsecret.yaml - then commit and push that file.
+# Once (and to change a password): generate the admin and ci passwords and seal them into
+# kubernetes/clusters/k8s-c01/platform/zot/htpasswd-sealedsecret.yaml (Zot) and
+# kubernetes/clusters/k8s-c01/platform/image-builds/registry-ci-sealedsecret.yaml (the builds' push login) -
+# then commit and push what it wrote (it prints the command).
 ansible-playbook playbooks/k8s/registry-seal-password.yml
 cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/zot/htpasswd-sealedsecret.yaml \
-  && git commit -m "Seal registry push password" && git push && cd ansible
+    kubernetes/clusters/k8s-c01/platform/image-builds/registry-ci-sealedsecret.yaml \
+  && git commit -m "Seal registry passwords" && git push && cd ansible
 
 # Jumpbox client: trust the cluster CA (also saved to credentials/registry-k8s-c01/ca.crt for PCs),
 # install podman + skopeo, wait for the registry, log in.
@@ -718,7 +725,8 @@ ansible-playbook playbooks/k8s/registry-client-setup.yml
 ```
 
 Until the real SealedSecret is committed, the file is a placeholder and Zot can't start (no htpasswd) – expected on a
-brand-new setup. To change the push password, edit or delete `push-password.txt`, re-run both playbooks and commit.
+brand-new setup. To change a password, edit or delete `push-password.txt` / `ci-password.txt`, re-run the seal
+playbook and commit (and re-run `registry-client-setup.yml` after changing the admin password).
 
 ### Pushing from the jumpbox
 
@@ -862,6 +870,84 @@ Images from the in-cluster registry work the same way (`image: 192.168.1.209/<na
 that should stay in git go under `kubernetes/` like any other manifest (e.g. `WorkflowTemplate`s and `CronWorkflow`s in
 namespace `workflows`), deployed by Argo CD.
 
+## In-cluster image builds
+
+Container images are built inside `k8s-c01` by Argo Workflows and pushed to Zot – no CI service outside the cluster.
+
+| Piece | Where |
+|---|---|
+| ClusterWorkflowTemplate `image-build` (check → build), its scripts, settings ConfigMap `image-builds` | `kubernetes/platform/image-builds/` |
+| Registry address, credentials (SealedSecrets `github-app`, `registry-ci`) | `kubernetes/clusters/k8s-c01/platform/image-builds/` |
+| Registry CA for the builds (ConfigMap `cluster-ca` in `workflows`) | trust-manager, `kubernetes/clusters/k8s-c01/platform/trust-manager/` |
+| What to build: one CronWorkflow per image | `home-infra-private` (`kubernetes/apps/builds/`) – or anywhere Argo CD deploys to `workflows` |
+
+**How a build works** (namespace `workflows`):
+
+1. **check** (`buildpack-deps:trixie-scm`): gets a 1-hour token from the GitHub App, read-only and limited to the one
+   repo; clones it without file contents and finds the commit that last changed the build context or Dockerfile on
+   the branch. If `192.168.1.209/<image>:<short commit>` already exists, it stops – nothing to do.
+2. **build** (`moby/buildkit:v0.35.1-rootless`): checks out exactly that commit, builds the Dockerfile and pushes
+   `:<short commit>` (what manifests should use) and `:<branch>` (a moving tag, e.g. `:main`, for quick tests).
+   The layer cache is kept in Zot as `:buildcache`, so unchanged layers aren't rebuilt.
+
+- **One build at a time** cluster-wide (semaphore `concurrent-builds` in ConfigMap `image-builds`); others wait in the
+  queue. The workers are small – raise it in `kubernetes/platform/image-builds/kustomization.yaml` only with care.
+- **Triggers:** each image's CronWorkflow runs the check every 5 minutes (only new commits cause a build, so checks
+  take seconds), and you can start it any time. No webhooks – nothing is exposed to the internet.
+- **Deploying** a new image is a manual tag bump: change `image: 192.168.1.209/<image>:<short commit>` in the app's
+  manifest, commit, push – Argo CD rolls it out. The build's output parameter `image` shows the new tag.
+- **Security:** BuildKit runs as an unprivileged user (uid 1000) with seccomp/AppArmor `Unconfined` on the build
+  container only (it needs user namespaces) – no privileged containers or host mounts. It pushes as registry user
+  `ci`, which can't delete. The GitHub token can only read the repo being built. Anyone who can create workflows in
+  `workflows` (the UI admin, Argo CD apps deploying there) can use both credentials.
+- Resources per build: 250m CPU / 512 MiB requested, 1.5 GiB memory limit, up to 10 GiB scratch space on the node.
+
+### Adding an image
+
+1. The source repo must be readable by the GitHub App: add it to the App's installation (GitHub: Settings >
+   Applications > Installed GitHub Apps > Configure). The build token is fetched at build time – no re-sealing needed
+   (re-seal only if Argo CD should also deploy manifests from that repo, see [Private applications](#private-applications)).
+2. Add a CronWorkflow (copy `kubernetes/apps/builds/hello.yaml` in `home-infra-private`):
+
+   ```yaml
+   apiVersion: argoproj.io/v1alpha1
+   kind: CronWorkflow
+   metadata:
+     name: build-<image>
+   spec:
+     schedules: ["*/5 * * * *"]
+     concurrencyPolicy: Forbid
+     successfulJobsHistoryLimit: 3
+     failedJobsHistoryLimit: 3
+     workflowSpec:
+       workflowTemplateRef: {name: image-build, clusterScope: true}
+       arguments:
+         parameters:
+           - {name: repo, value: <owner>/<repo>}
+           - {name: image, value: <image>}         # -> 192.168.1.209/<image>
+           - {name: context, value: "."}           # optional: build context (directory in the repo)
+           - {name: dockerfile, value: Dockerfile} # optional: relative to the context
+           - {name: branch, value: main}           # optional
+   ```
+
+3. Commit and push; the first check (within 5 minutes) builds the image.
+
+### Running and watching builds
+
+```sh
+argo submit -n workflows --from cronwf/build-hello --watch              # check now, build if needed
+argo submit -n workflows --from cronwf/build-hello -p force=true --watch # rebuild even if the image exists
+argo -n workflows list                                                   # recent checks and builds
+argo -n workflows get @latest                                            # outputs: image, digest
+argo -n workflows logs @latest                                           # build log (while the pods exist)
+```
+
+Or in the UI (`https://192.168.1.205/workflows/`): **Cron Workflows → build-<image> → Submit**. One-off builds without
+a CronWorkflow: `argo submit -n workflows --from clusterworkflowtemplate/image-build -p repo=<owner>/<repo> -p image=<name>`.
+
+Pods of successful builds are deleted right away (podGC), so their logs are gone afterwards; failed ones stay for
+14 days. The CronWorkflows keep their last 3 successful and 3 failed runs.
+
 ## Applications
 
 Applications that aren't part of the platform (anything you run *on* the cluster) are declared in `kubernetes/apps/`
@@ -958,13 +1044,15 @@ Removing a repo from the installation and re-running removes its credential.
    scp -i keys/ansible_ed25519 ~/Downloads/<downloaded-key-file>.pem ansible@192.168.1.199:home-infra/ansible/inventory/credentials/github-app-k8s-c01/private-key.pem
    ```
 
-5. On the jumpbox, check the App and seal the credentials, then commit them:
+5. On the jumpbox, check the App and seal the credentials (Argo CD's per-repo credentials and Secret `github-app` for
+   the [image builds](#in-cluster-image-builds)), then commit them:
 
    ```sh
    cd ~/home-infra/ansible
    ansible-playbook playbooks/k8s/argocd-github-app-seal.yml -e github_app_id=<App ID> -e github_app_installation_id=<Installation ID>
    cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/private-apps-access/github-app-repos-sealedsecrets.yaml \
-     && git commit -m "Seal GitHub App repository credentials for Argo CD" && git push
+       kubernetes/clusters/k8s-c01/platform/image-builds/github-app-sealedsecret.yaml \
+     && git commit -m "Seal GitHub App credentials" && git push
    ```
 
 The playbook first asks GitHub for a token with the key and checks that the App can see `home-infra-private`, so

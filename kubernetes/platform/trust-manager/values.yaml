@@ -1,0 +1,15 @@
+# trust-manager values shared by every cluster (chart v0.26.0). Only differences from the chart defaults.
+
+crds:
+  keep: true # keep the Bundle CRD (and thus all bundles) if the release is removed
+
+# No bundled public CA package: bundles here only carry the cluster's own CA (containers keep their own public CAs).
+defaultPackage:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

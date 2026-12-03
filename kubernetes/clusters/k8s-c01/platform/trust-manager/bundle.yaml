@@ -1,0 +1,22 @@
+# The cluster CA's certificate (k8s-c01-ca, issued by cert-manager - see platform/cert-manager in this cluster)
+# as ConfigMap "cluster-ca" (key ca.crt) in every namespace labelled home-infra/cluster-ca: "true".
+# Workloads mount it to trust certificates issued by the cluster, e.g. the registry's. Only the public
+# certificate is copied - never the CA key. Updated automatically when the CA changes.
+# SkipDryRunOnMissingResource: on a fresh cluster this is synced together with the Bundle CRD.
+apiVersion: trust.cert-manager.io/v1alpha1
+kind: Bundle
+metadata:
+  name: cluster-ca
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  sources:
+    - secret:
+        name: k8s-c01-ca # in the trust namespace (cert-manager)
+        key: ca.crt
+  target:
+    configMap:
+      key: ca.crt
+    namespaceSelector:
+      matchLabels:
+        home-infra/cluster-ca: "true"

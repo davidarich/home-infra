@@ -1,0 +1,26 @@
+# In-cluster image builds: ClusterWorkflowTemplate image-build + its settings and credentials
+# (kubernetes/platform/image-builds). What to build is defined elsewhere (e.g. CronWorkflows in home-infra-private).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: image-builds
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/image-builds
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: workflows
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry: # needs the Argo Workflows and Sealed Secrets CRDs (other Applications)
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

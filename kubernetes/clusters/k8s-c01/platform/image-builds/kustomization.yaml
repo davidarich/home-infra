@@ -1,0 +1,16 @@
+# In-cluster image builds for k8s-c01: the shared platform base plus this cluster's registry address and the two
+# credentials the builds use (SealedSecrets): the GitHub App (clone) and the registry user "ci" (push).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: workflows
+resources:
+  - ../../../../platform/image-builds
+  - github-app-sealedsecret.yaml
+  - registry-ci-sealedsecret.yaml
+configMapGenerator:
+  - name: image-builds
+    behavior: merge
+    literals:
+      - registry=192.168.1.209
+generatorOptions:
+  disableNameSuffixHash: true

@@ -1,0 +1,27 @@
+# In-cluster image builds (see README "In-cluster image builds"): the ClusterWorkflowTemplate "image-build" that
+# checks a GitHub repo for a new commit and builds + pushes its image to the registry with BuildKit (rootless),
+# its scripts, and the settings ConfigMap (concurrency semaphore, registry address).
+# Workflows run in the namespace "workflows" (Argo Workflows, platform/argo-workflows).
+# Used by kubernetes/clusters/<cluster>/platform/image-builds, which must provide:
+#   - ConfigMap image-builds key "registry"       - the registry address (merged into the generator below)
+#   - Secret github-app (app-id, installation-id, private-key.pem) - e.g. a SealedSecret
+#   - Secret registry-ci (Docker config with a push login)          - e.g. a SealedSecret
+# and ConfigMap cluster-ca (ca.crt) must exist in "workflows" (trust-manager Bundle, platform/trust-manager).
+# What gets built, and when, is defined elsewhere (e.g. CronWorkflows in home-infra-private).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: workflows
+resources:
+  - cluster-workflow-template.yaml
+configMapGenerator:
+  - name: image-build-scripts
+    files:
+      - scripts/github-auth.sh
+      - scripts/check.sh
+      - scripts/clone.sh
+      - scripts/build.sh
+  - name: image-builds
+    literals:
+      - concurrent-builds=1 # semaphore: builds running at the same time; the rest queue
+generatorOptions:
+  disableNameSuffixHash: true # referenced by name from the template (and as a semaphore)

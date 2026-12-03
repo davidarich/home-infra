@@ -29,10 +29,13 @@ resources:
 externalSecrets:
   - secretName: zot-tls # tls.crt, tls.key (server certificate), ca.crt (issuing CA)
     mountPath: /etc/zot-tls
-  - secretName: zot-htpasswd # htpasswd (bcrypt), user "admin"
+  - secretName: zot-htpasswd # htpasswd (bcrypt), users "admin" (full rights) and "ci" (image builds, no delete)
     mountPath: /etc/zot-auth
 
 # config.json is mounted from a ConfigMap at /etc/zot.
+# Retention (per repository, checked after a 24h delay): a tag is kept if ANY keepTags rule matches it - the moving
+# tags main/buildcache (in-cluster builds), the 10 most recently pushed tags, or anything pulled in the last 90 days
+# (so an older image that is still deployed isn't deleted). Untagged manifests are removed.
 mountConfig: true
 configFiles:
   config.json: |-
@@ -52,7 +55,11 @@ configFiles:
               "repositories": ["**"],
               "deleteReferrers": true,
               "deleteUntagged": true,
-              "keepTags": [{ "mostRecentlyPushedCount": 10 }]
+              "keepTags": [
+                { "patterns": ["^main$", "^buildcache$"] },
+                { "mostRecentlyPushedCount": 10 },
+                { "pulledWithin": "2160h" }
+              ]
             }
           ]
         }
@@ -74,7 +81,8 @@ configFiles:
             "**": {
               "anonymousPolicy": ["read"],
               "policies": [
-                { "users": ["admin"], "actions": ["read", "create", "update", "delete"] }
+                { "users": ["admin"], "actions": ["read", "create", "update", "delete"] },
+                { "users": ["ci"], "actions": ["read", "create", "update"] }
               ]
             }
           },

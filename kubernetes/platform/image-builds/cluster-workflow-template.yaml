@@ -1,0 +1,208 @@
+# ClusterWorkflowTemplate "image-build": build a container image from a GitHub repo and push it to the registry.
+#
+#   check  - finds the commit that last changed the build context/Dockerfile on the branch; done if
+#            <registry>/<image>:<short commit> already exists (unless force=true)
+#   build  - checks out that commit, builds with BuildKit (rootless) and pushes :<short commit> and :<branch>;
+#            layer cache in <registry>/<image>:buildcache. At most image-builds/concurrent-builds builds run at once
+#            (cluster-wide semaphore), the rest queue.
+#
+# Use it from a CronWorkflow (polling, e.g. every 5 minutes - only new commits cause a build) or run it directly:
+#   argo submit -n workflows --from clusterworkflowtemplate/image-build \
+#     -p repo=<owner>/<repo> -p image=<name> [-p context=<dir>] [-p dockerfile=<file>] [-p branch=main] [-p force=true]
+# The repo must be readable by the GitHub App (installed on it - public repos too); the token is limited to that
+# one repo and read-only. Pushes as registry user "ci" (no delete).
+#
+# Security: BuildKit runs as an unprivileged user (uid 1000) but needs seccomp and AppArmor "Unconfined" for its
+# user namespaces - on the build container only. No privileged containers, no host mounts.
+apiVersion: argoproj.io/v1alpha1
+kind: ClusterWorkflowTemplate
+metadata:
+  name: image-build
+  annotations:
+    # On a fresh cluster this may sync before the Argo Workflows CRDs exist (another Application).
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  entrypoint: main
+  arguments:
+    parameters:
+      - name: repo
+        description: GitHub repository, <owner>/<name>
+      - name: image
+        description: Image name in the registry, e.g. hello or tools/hello (pushed as <registry>/<image>:<tag>)
+      - name: context
+        value: "."
+        description: Build context, a directory relative to the repo root
+      - name: dockerfile
+        value: Dockerfile
+        description: Dockerfile, relative to the context
+      - name: branch
+        value: main
+        description: Branch to build; also pushed as a moving tag (/ replaced by -)
+      - name: force
+        value: "false"
+        description: true = build even if the image for the current commit exists
+      - name: registry
+        valueFrom:
+          configMapKeyRef:
+            name: image-builds
+            key: registry
+  volumes:
+    - name: github-app
+      secret:
+        secretName: github-app
+        defaultMode: 0440
+    - name: registry-ci
+      secret:
+        secretName: registry-ci
+        items:
+          - key: .dockerconfigjson
+            path: config.json
+        defaultMode: 0440
+    - name: cluster-ca
+      configMap:
+        name: cluster-ca
+    - name: scripts
+      configMap:
+        name: image-build-scripts
+  # Files written by the steps are readable by the build user (gid 1000).
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+  templates:
+    - name: main
+      steps:
+        - - name: check
+            template: check
+        - - name: build
+            template: build
+            when: "{{steps.check.outputs.parameters.build}} == true"
+            arguments:
+              parameters:
+                - name: commit
+                  value: "{{steps.check.outputs.parameters.commit}}"
+
+    - name: check
+      outputs:
+        parameters:
+          - name: build
+            valueFrom:
+              path: /tmp/build
+          - name: commit
+            valueFrom:
+              path: /tmp/commit
+      container:
+        image: buildpack-deps:trixie-scm # git, curl, openssl (Debian, official image)
+        command: [bash, /scripts/check.sh]
+        env:
+          - name: HOME
+            value: /tmp
+          - name: REPO
+            value: "{{workflow.parameters.repo}}"
+          - name: IMAGE
+            value: "{{workflow.parameters.image}}"
+          - name: CONTEXT
+            value: "{{workflow.parameters.context}}"
+          - name: DOCKERFILE
+            value: "{{workflow.parameters.dockerfile}}"
+          - name: BRANCH
+            value: "{{workflow.parameters.branch}}"
+          - name: FORCE
+            value: "{{workflow.parameters.force}}"
+          - name: REGISTRY
+            value: "{{workflow.parameters.registry}}"
+        volumeMounts:
+          - { name: github-app, mountPath: /github-app, readOnly: true }
+          - { name: cluster-ca, mountPath: /cluster-ca, readOnly: true }
+          - { name: scripts, mountPath: /scripts, readOnly: true }
+        securityContext: &restricted
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+        resources:
+          requests: { cpu: 10m, memory: 32Mi }
+          limits: { memory: 256Mi }
+
+    - name: build
+      inputs:
+        parameters:
+          - name: commit
+      synchronization:
+        semaphores:
+          - configMapKeyRef:
+              name: image-builds
+              key: concurrent-builds
+      outputs:
+        parameters:
+          - name: image
+            valueFrom:
+              path: /tmp/image
+          - name: digest
+            valueFrom:
+              path: /tmp/digest
+      volumes:
+        - name: workspace
+          emptyDir: {}
+        - name: buildkit-state
+          emptyDir:
+            sizeLimit: 10Gi
+      initContainers:
+        - name: clone
+          image: buildpack-deps:trixie-scm
+          command: [bash, /scripts/clone.sh]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: REPO
+              value: "{{workflow.parameters.repo}}"
+            - name: BRANCH
+              value: "{{workflow.parameters.branch}}"
+            - name: COMMIT
+              value: "{{inputs.parameters.commit}}"
+          volumeMounts:
+            - { name: github-app, mountPath: /github-app, readOnly: true }
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: workspace, mountPath: /workspace }
+          securityContext: *restricted
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 256Mi }
+      container:
+        image: moby/buildkit:v0.35.1-rootless
+        command: [sh, /scripts/build.sh]
+        env:
+          - name: REPO
+            value: "{{workflow.parameters.repo}}"
+          - name: IMAGE
+            value: "{{workflow.parameters.image}}"
+          - name: CONTEXT
+            value: "{{workflow.parameters.context}}"
+          - name: DOCKERFILE
+            value: "{{workflow.parameters.dockerfile}}"
+          - name: BRANCH
+            value: "{{workflow.parameters.branch}}"
+          - name: REGISTRY
+            value: "{{workflow.parameters.registry}}"
+          - name: COMMIT
+            value: "{{inputs.parameters.commit}}"
+          - name: DOCKER_CONFIG # push login (registry user "ci")
+            value: /registry-ci
+        volumeMounts:
+          - { name: workspace, mountPath: /workspace, readOnly: true }
+          - { name: registry-ci, mountPath: /registry-ci, readOnly: true }
+          - { name: cluster-ca, mountPath: /cluster-ca, readOnly: true }
+          - { name: scripts, mountPath: /scripts, readOnly: true }
+          - { name: buildkit-state, mountPath: /home/user/.local/share/buildkit }
+        securityContext:
+          # Rootless BuildKit creates user namespaces, which the default seccomp/AppArmor profiles block.
+          seccompProfile:
+            type: Unconfined
+          appArmorProfile:
+            type: Unconfined
+          allowPrivilegeEscalation: true # newuidmap/newgidmap (setuid) map the build's user namespace
+        resources:
+          requests: { cpu: 250m, memory: 512Mi }
+          limits: { memory: 1536Mi }

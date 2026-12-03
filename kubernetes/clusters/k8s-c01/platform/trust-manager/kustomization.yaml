@@ -1,0 +1,6 @@
+# trust-manager for k8s-c01: the shared platform base plus the bundle with this cluster's CA.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/trust-manager
+  - bundle.yaml
