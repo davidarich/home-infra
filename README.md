@@ -54,7 +54,7 @@ home-infra/
 │   │   ├── site.yml              # Connectivity check
 │   │   ├── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
 │   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup,
-│   │   │                         #   argocd-github-app-seal, postgres-seal-app
+│   │   │                         #   argocd-github-app-seal, postgres-seal-app, verify
 │   │   └── maintenance/          # grow-root-fs
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
@@ -481,6 +481,7 @@ Playbooks (run from `ansible/`, with the virtualenv active):
 | `ansible-playbook playbooks/k8s/scale.yml -b --limit <node>` | Add a worker node after adding it in OpenTofu |
 | `ansible-playbook playbooks/k8s/upgrade.yml -b` | Upgrade after raising `kube_version` (one minor version at a time) |
 | `ansible-playbook playbooks/k8s/remove-node.yml -b -e node=<node>` | Drain and remove a node (asks for confirmation) |
+| `ansible-playbook playbooks/k8s/verify.yml` | Read-only health check: nodes, API server, etcd, workloads, pods, Argo CD apps, LoadBalancer IPs, HTTPS endpoints, certificates, SealedSecrets, trust bundles, volumes, PostgreSQL, Valkey, image builds. PASS/FAIL/SKIP per check; fails if any check failed. Run it after a rebuild, restart or upgrade |
 | `ansible-playbook playbooks/k8s/etcd-backup.yml -b` | Snapshot etcd and archive the cluster PKI to `ansible/backups/etcd/k8s-c01/` (keeps 14) |
 | `ansible-playbook playbooks/k8s/reset.yml -b` | **Destructive:** wipes Kubernetes and all workloads from every node (asks for confirmation) |
 

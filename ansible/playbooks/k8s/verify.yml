@@ -1,0 +1,370 @@
+---
+# Check that a cluster is healthy - after a rebuild, a restart, an upgrade or any time. Read-only: changes nothing.
+# Run on the jumpbox, from ansible/:
+#   ansible-playbook playbooks/k8s/verify.yml                   # cluster defaults to k8s-c01
+#   ansible-playbook playbooks/k8s/verify.yml -e cluster=k8s-c02
+#
+# Every check runs, even after one fails; the summary at the end lists each as PASS / FAIL / SKIP (component not
+# installed) and the playbook fails if any check failed. Checks:
+#   nodes, API server, etcd, workloads, pods, Argo CD Applications, LoadBalancer IPs, HTTPS endpoints (Argo CD,
+#   Argo Workflows, registry with the cluster CA), certificates, SealedSecrets, trust bundles, volumes,
+#   PostgreSQL (CloudNativePG), Valkey, image builds (last run of each CronWorkflow).
+# Pods ended by a node shutdown ("terminated in response to imminent node shutdown") are leftovers, not failures:
+# they are counted in the pods check and can be removed with
+#   kubectl delete pods -A --field-selector=status.phase=Failed
+
+# --- etcd (on the etcd member(s) of the cluster) ---
+- name: Check etcd
+  hosts: "etcd:&{{ cluster | default('k8s-c01') | replace('-', '_') }}"
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Ask etcd for its health
+      ansible.builtin.shell: |
+        set -o pipefail
+        ETCDCTL_API=3 etcdctl --endpoints=https://127.0.0.1:2379 \
+          --cacert=/etc/ssl/etcd/ssl/ca.pem \
+          --cert=/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}.pem \
+          --key=/etc/ssl/etcd/ssl/admin-{{ inventory_hostname }}-key.pem \
+          endpoint health 2>&1 | tail -1
+      args:
+        executable: /bin/bash
+      register: verify_etcd
+      changed_when: false
+      failed_when: false
+
+# --- Everything else (from the jumpbox, with Kubespray's kubeconfig) ---
+- name: Verify the cluster
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    cluster_group: "{{ cluster | replace('-', '_') }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    kubectl: "{{ artifacts_dir }}/kubectl"
+    # The registry's fixed LoadBalancer IP (MetalLB pool "registry", see inventory/group_vars/k8s_c01.yml).
+    registry_address: 192.168.1.209
+    # Each check is a bash script: exit 0 = PASS, 1 = FAIL, 3 = SKIP; its output is the detail shown in the summary.
+    # Most read "kubectl get ... -o json" into a temp file and evaluate it with Python.
+    verify_checks:
+      - name: Nodes
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get nodes -o json > "$f"
+          python3 - "$f" "$EXPECTED_NODES" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          expected = sys.argv[2].split(",")
+          ready = {n["metadata"]["name"]: next((c["status"] for c in n["status"]["conditions"] if c["type"] == "Ready"), "?") for n in items}
+          bad = [f"{name}: Ready={ready.get(name, 'missing')}" for name in expected if ready.get(name) != "True"]
+          def gib(q):  # allocatable memory is normally in Ki
+              return f"{int(q[:-2]) / 1048576:.1f} GiB" if q.endswith("Ki") else q
+          mem = ", ".join(f"{n['metadata']['name']} {gib(n['status']['allocatable']['memory'])}" for n in items)
+          print(f"{len(expected) - len(bad)}/{len(expected)} inventory nodes Ready (allocatable memory: {mem})")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: API server
+        script: |
+          out=$({{ kubectl }} get --raw='/readyz' 2>&1) || { echo "readyz: $out"; exit 1; }
+          echo "readyz: $out ($({{ kubectl }} version -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["serverVersion"]["gitVersion"])'))"
+
+      - name: etcd
+        script: |
+          {% for h in groups['etcd'] | intersect(groups[cluster_group]) %}
+          echo "{{ h }}: {{ hostvars[h].verify_etcd.stdout | default('no result (host unreachable?)') }}"
+          {% endfor %}
+          {% if groups['etcd'] | intersect(groups[cluster_group]) | map('extract', hostvars, ['verify_etcd', 'stdout']) | select('search', 'is healthy') | list | length
+                == groups['etcd'] | intersect(groups[cluster_group]) | length %}
+          exit 0
+          {% else %}
+          exit 1
+          {% endif %}
+
+      - name: Workloads (Deployments, StatefulSets, DaemonSets)
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get deployments,statefulsets,daemonsets -A -o json > "$f"
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = []
+          for o in items:
+              s, k = o.get("status", {}), o["kind"]
+              if k == "DaemonSet":
+                  want, have = s.get("desiredNumberScheduled", 0), s.get("numberReady", 0)
+              else:
+                  want, have = o["spec"].get("replicas", 1), s.get("readyReplicas", 0)
+              if have < want:
+                  bad.append(f"{k} {o['metadata']['namespace']}/{o['metadata']['name']}: {have}/{want} ready")
+          print(f"{len(items) - len(bad)}/{len(items)} fully ready")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Pods
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get pods -A -o json > "$f"
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad, leftovers = [], 0
+          for p in items:
+              s, name = p["status"], f"{p['metadata']['namespace']}/{p['metadata']['name']}"
+              phase = s.get("phase")
+              if phase == "Succeeded":
+                  continue
+              if phase == "Failed" and s.get("reason") == "Terminated":
+                  leftovers += 1  # ended by a node shutdown and already replaced
+                  continue
+              if phase != "Running":
+                  waiting = [c["state"]["waiting"].get("reason", "") for c in s.get("containerStatuses", []) if "waiting" in c.get("state", {})]
+                  bad.append(f"{name}: {phase} {' '.join(waiting)}".rstrip())
+                  continue
+              notready = [c["name"] for c in s.get("containerStatuses", []) if not c.get("ready")]
+              if notready:
+                  bad.append(f"{name}: containers not ready: {', '.join(notready)}")
+          print(f"{len(items)} pods, {len(bad)} with problems"
+                + (f", {leftovers} ended by a node shutdown (harmless leftovers)" if leftovers else ""))
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Argo CD Applications
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get applications.argoproj.io -A -o json > "$f" 2>/dev/null || { echo "Argo CD isn't installed"; exit 1; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = []
+          for a in items:
+              s = a.get("status", {})
+              sync, health = s.get("sync", {}).get("status", "?"), s.get("health", {}).get("status", "?")
+              if sync != "Synced" or health != "Healthy":
+                  conds = "; ".join(c.get("message", "")[:120] for c in s.get("conditions", []))
+                  bad.append(f"{a['metadata']['namespace']}/{a['metadata']['name']}: {sync}/{health} {conds}".rstrip())
+          print(f"{len(items) - len(bad)}/{len(items)} Synced and Healthy")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad or not items else 0)
+          PY
+
+      - name: LoadBalancer IPs
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get services -A -o json > "$f"
+          python3 - "$f" "{{ registry_address }}" <<'PY'
+          import json, sys
+          items = [s for s in json.load(open(sys.argv[1]))["items"] if s["spec"]["type"] == "LoadBalancer"]
+          ok, bad = [], []
+          for s in items:
+              name = f"{s['metadata']['namespace']}/{s['metadata']['name']}"
+              ips = [i.get("ip") for i in s.get("status", {}).get("loadBalancer", {}).get("ingress", [])]
+              (ok if ips else bad).append(f"{name} {','.join(filter(None, ips)) or 'no IP'}")
+          zot = [s for s in items if s["metadata"]["namespace"] == "zot"]
+          if zot and sys.argv[2] not in [i.get("ip") for i in zot[0].get("status", {}).get("loadBalancer", {}).get("ingress", [])]:
+              bad.append(f"zot: expected {sys.argv[2]}")
+          print(", ".join(ok) or "no LoadBalancer services")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: HTTPS endpoints
+        script: |
+          traefik=$({{ kubectl }} -n traefik get service traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+          ca=$(mktemp); trap 'rm -f "$ca"' EXIT
+          {{ kubectl }} -n cert-manager get secret {{ cluster }}-ca -o jsonpath='{.data.ca\.crt}' 2>/dev/null | base64 -d > "$ca"
+          rc=0
+          check() { # name url expected-code curl-args...
+            code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "${@:4}" "$2"); echo "$1 $code"
+            [ "$code" = "$3" ] || { echo "  $1: expected $3 from $2"; rc=1; }
+          }
+          if [ -n "$traefik" ]; then
+            check "Argo CD UI" "https://$traefik/argocd/" 200 -k   # Traefik's default certificate is self-signed
+            check "Argo Workflows UI" "https://$traefik/workflows/" 200 -k
+          else
+            echo "  no Traefik LoadBalancer IP"; rc=1
+          fi
+          if {{ kubectl }} get namespace zot >/dev/null 2>&1; then
+            check "Registry (cluster CA verified)" "https://{{ registry_address }}/v2/" 200 --cacert "$ca"
+          fi
+          exit $rc
+
+      - name: Certificates (cert-manager)
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get certificates.cert-manager.io -A -o json > "$f" 2>/dev/null || { echo "cert-manager isn't installed"; exit 3; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = []
+          for c in items:
+              ready = next((x for x in c.get("status", {}).get("conditions", []) if x["type"] == "Ready"), {})
+              if ready.get("status") != "True":
+                  bad.append(f"{c['metadata']['namespace']}/{c['metadata']['name']}: {ready.get('message', 'not ready')}")
+          print(f"{len(items) - len(bad)}/{len(items)} Ready")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: SealedSecrets
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get sealedsecrets.bitnami.com -A -o json > "$f" 2>/dev/null || { echo "Sealed Secrets isn't installed"; exit 3; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = []
+          for s in items:
+              if not s["spec"].get("encryptedData"):
+                  continue  # placeholder, not sealed yet
+              synced = next((x for x in s.get("status", {}).get("conditions", []) if x["type"] == "Synced"), {})
+              if synced.get("status") != "True":
+                  bad.append(f"{s['metadata']['namespace']}/{s['metadata']['name']}: {synced.get('message', 'not decrypted')[:160]}")
+          print(f"{len(items) - len(bad)}/{len(items)} decrypted")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Trust bundles (trust-manager)
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get bundles.trust.cert-manager.io -o json > "$f" 2>/dev/null || { echo "trust-manager isn't installed"; exit 3; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = [b["metadata"]["name"] for b in items
+                 if next((x["status"] for x in b.get("status", {}).get("conditions", []) if x["type"] == "Synced"), "") != "True"]
+          print(f"{len(items) - len(bad)}/{len(items)} Synced")
+          for b in bad: print(f"  {b}: not synced")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Volumes (PVCs)
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get pvc -A -o json > "$f"
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          bad = [f"{p['metadata']['namespace']}/{p['metadata']['name']}: {p['status'].get('phase')}" for p in items if p["status"].get("phase") != "Bound"]
+          print(f"{len(items) - len(bad)}/{len(items)} Bound")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: PostgreSQL (CloudNativePG)
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get clusters.postgresql.cnpg.io -A -o json > "$f" 2>/dev/null || { echo "CloudNativePG isn't installed"; exit 3; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          if not items:
+              print("no PostgreSQL clusters"); sys.exit(3)
+          bad, ok = [], []
+          for c in items:
+              s, name = c.get("status", {}), f"{c['metadata']['namespace']}/{c['metadata']['name']}"
+              line = f"{name}: {s.get('readyInstances', 0)}/{c['spec']['instances']} instances ready, primary {s.get('currentPrimary', '?')}"
+              healthy = s.get("readyInstances", 0) == c["spec"]["instances"] and s.get("phase") == "Cluster in healthy state"
+              (ok if healthy else bad).append(line if healthy else f"{line} - {s.get('phase', 'no status')}")
+          print("; ".join(ok) or "no healthy clusters")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Valkey
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} get valkeyclusters.valkey.io -A -o json > "$f" 2>/dev/null || { echo "the Valkey operator isn't installed"; exit 3; }
+          python3 - "$f" <<'PY'
+          import json, sys
+          items = json.load(open(sys.argv[1]))["items"]
+          if not items:
+              print("no Valkey instances"); sys.exit(3)
+          bad, ok = [], []
+          for v in items:
+              s, name = v.get("status", {}), f"{v['metadata']['namespace']}/{v['metadata']['name']}"
+              line = f"{name}: {s.get('readyShards', 0)}/{s.get('shards', v['spec'].get('shards', '?'))} shards ready"
+              healthy = s.get("state") == "Ready" and s.get("readyShards") == s.get("shards")
+              (ok if healthy else bad).append(line if healthy else f"{line} - {s.get('message', s.get('state', 'no status'))}")
+          print("; ".join(ok) or "no healthy instances")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Image builds (last run of each CronWorkflow)
+        script: |
+          f=$(mktemp); w=$(mktemp); trap 'rm -f "$f" "$w"' EXIT
+          {{ kubectl }} get cronworkflows.argoproj.io -A -o json > "$f" 2>/dev/null || { echo "Argo Workflows isn't installed"; exit 3; }
+          {{ kubectl }} get workflows.argoproj.io -A -o json > "$w"
+          python3 - "$f" "$w" <<'PY'
+          import json, sys
+          crons = json.load(open(sys.argv[1]))["items"]
+          if not crons:
+              print("no CronWorkflows"); sys.exit(3)
+          wfs = json.load(open(sys.argv[2]))["items"]
+          bad, ok = [], []
+          for c in crons:
+              ns, name = c["metadata"]["namespace"], c["metadata"]["name"]
+              runs = sorted((x for x in wfs if x["metadata"]["namespace"] == ns
+                             and x["metadata"].get("labels", {}).get("workflows.argoproj.io/cron-workflow") == name
+                             and x.get("status", {}).get("phase") in ("Succeeded", "Failed", "Error")),
+                            key=lambda x: x["metadata"]["creationTimestamp"])
+              if not runs:
+                  ok.append(f"{name}: no finished run yet"); continue
+              last = runs[-1]["status"]
+              line = f"{name}: last run {last['phase']} ({runs[-1]['metadata']['creationTimestamp']})"
+              (ok if last["phase"] == "Succeeded" else bad).append(line if last["phase"] == "Succeeded" else f"{line} - {last.get('message', '')[:160]}")
+          print("; ".join(ok) or f"{len(bad)} failing")
+          for b in bad: print("  " + b)
+          sys.exit(1 if bad else 0)
+          PY
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+    EXPECTED_NODES: "{{ groups[cluster_group] | join(',') }}"
+  tasks:
+    - name: Check that Kubespray's kubeconfig and kubectl exist (run cluster.yml first)
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop: ["{{ artifacts_dir }}/admin.conf", "{{ kubectl }}"]
+      register: verify_files
+      failed_when: not verify_files.stat.exists
+
+    - name: Run the checks
+      ansible.builtin.shell: "{{ item.script }}"
+      args:
+        executable: /bin/bash
+      loop: "{{ verify_checks }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_results
+      changed_when: false
+      failed_when: false
+
+    - name: Collect the results
+      ansible.builtin.set_fact:
+        verify_summary: >-
+          {{ verify_summary | default([])
+             + [(('PASS' if item.rc == 0 else ('SKIP' if item.rc == 3 else 'FAIL')) ~ '  ' ~ item.item.name ~ ': '
+                 ~ (item.stdout_lines | first | default(item.stderr | default('no output', true), true)))]
+             + (item.stdout_lines[1:] | map('trim') | map('regex_replace', '^', '        ') | list) }}
+      loop: "{{ verify_results.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Summary
+      ansible.builtin.debug:
+        var: verify_summary
+
+    - name: Fail if any check failed
+      ansible.builtin.assert:
+        that: verify_failed | length == 0
+        fail_msg: "Failed: {{ verify_failed | join(', ') }} (details in the summary above)"
+        success_msg: "All checks passed ({{ verify_results.results | selectattr('rc', 'eq', 3) | list | length }} skipped)."
+        quiet: true
+      vars:
+        verify_failed: "{{ verify_results.results | rejectattr('rc', 'in', [0, 3]) | map(attribute='item.name') | list }}"
