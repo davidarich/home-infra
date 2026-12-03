@@ -1,0 +1,189 @@
+---
+# Give an app its own role and database in the shared PostgreSQL cluster pg-main, with sealed credentials.
+# Run on the jumpbox, from ansible/, after the postgres and reflector Applications are up:
+#   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app
+#   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app -e reseal=true
+#
+# app            - role and database name: lowercase letters and digits, starting with a letter. The files land in
+#                  this PUBLIC repo, so use a neutral name (e.g. app01) for private apps.
+# app_namespace  - the namespace the app runs in; Reflector mirrors the credentials Secret there.
+#
+# 1. Reads or generates the password: ansible/inventory/credentials/postgres-<cluster>/<app>-password.txt
+#    (git-ignored, mode 0600). To change it: edit or delete the file and re-run with -e reseal=true.
+# 2. Seals Secret pg-<app> (namespace databases, type kubernetes.io/basic-auth) into
+#    kubernetes/clusters/<cluster>/platform/postgres/app-<app>-sealedsecret.yaml. Keys: username, password, host,
+#    port, dbname, uri. CloudNativePG reads username/password for the role; the Reflector annotations mirror the
+#    whole Secret into <app_namespace>, where the app reads it. Re-sealed only when missing or with -e reseal=true.
+# 3. Writes kubernetes/clusters/<cluster>/platform/postgres/app-<app>.yaml: a DatabaseRole (login, password from
+#    pg-<app>) and a Database owned by it. Both keep the role/database in PostgreSQL if the files are removed
+#    (reclaim policy retain): dropping an app's data is a manual step.
+# 4. Does NOT commit: add both files to kubernetes/clusters/<cluster>/platform/postgres/kustomization.yaml, review,
+#    then commit and push from the jumpbox.
+
+- name: Seal PostgreSQL credentials for an app
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    pg_cluster: pg-main
+    pg_namespace: databases
+    pg_host: "{{ pg_cluster }}-rw.{{ pg_namespace }}.svc.cluster.local"
+    pg_port: 5432
+    reseal: false
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    postgres_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    out_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/platform/postgres"
+    sealed_file: "{{ out_dir }}/app-{{ app }}-sealedsecret.yaml"
+    manifest_file: "{{ out_dir }}/app-{{ app }}.yaml"
+    secret_name: "pg-{{ app }}"
+    kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - app is defined
+          - app is match('^[a-z][a-z0-9]{0,39}$')
+          - app != 'app' # pg-main's own bootstrap role/database
+          - app_namespace is defined
+          - app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+          - app_namespace != pg_namespace
+        fail_msg: >-
+          Usage: -e app=<name> -e app_namespace=<namespace>. app: lowercase letters and digits, starting with a letter,
+          max 40 characters, not "app". app_namespace: a valid namespace name other than {{ pg_namespace }}.
+
+    - name: Check that kubeseal is installed (run argocd-bootstrap.yml first)
+      ansible.builtin.stat:
+        path: "{{ kubeseal }}"
+      register: pgseal_kubeseal
+      failed_when: not pgseal_kubeseal.stat.exists
+
+    - name: Create the credentials directory
+      ansible.builtin.file:
+        path: "{{ postgres_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Check whether the password file exists
+      ansible.builtin.stat:
+        path: "{{ postgres_dir }}/{{ app }}-password.txt"
+      register: pgseal_password_file
+
+    - name: Read or generate the password
+      ansible.builtin.set_fact:
+        pgseal_password: >-
+          {{ lookup('ansible.builtin.password', postgres_dir ~ '/' ~ app ~ '-password.txt length=32 chars=ascii_letters,digits') }}
+      no_log: true
+
+    - name: Restrict permissions of the password file
+      ansible.builtin.file:
+        path: "{{ postgres_dir }}/{{ app }}-password.txt"
+        mode: "0600"
+
+    - name: Check whether the SealedSecret exists
+      ansible.builtin.stat:
+        path: "{{ sealed_file }}"
+      register: pgseal_sealed
+
+    - name: Seal the credentials Secret with the cluster's key
+      ansible.builtin.command:
+        argv: ["{{ kubeseal }}", --controller-namespace, sealed-secrets, --controller-name, sealed-secrets-controller, --format, yaml]
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: {{ secret_name }}
+            namespace: {{ pg_namespace }}
+          type: kubernetes.io/basic-auth
+          stringData:
+            username: "{{ app }}"
+            password: "{{ pgseal_password }}"
+            host: "{{ pg_host }}"
+            port: "{{ pg_port }}"
+            dbname: "{{ app }}"
+            uri: "postgresql://{{ app }}:{{ pgseal_password }}@{{ pg_host }}:{{ pg_port }}/{{ app }}"
+      register: pgseal_output
+      when: not pgseal_sealed.stat.exists or not pgseal_password_file.stat.exists or reseal | bool
+      no_log: true
+
+    - name: Write the SealedSecret into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ sealed_file }}"
+        content: |
+          # Encrypted PostgreSQL credentials of app "{{ app }}" (Secret {{ secret_name }}, namespace {{ pg_namespace }}, role and
+          # database "{{ app }}" in {{ pg_cluster }}). Reflector mirrors the decrypted Secret into the namespace {{ app_namespace }}.
+          # Generated by ansible/playbooks/k8s/postgres-seal-app.yml - only the cluster's Sealed Secrets controller can
+          # decrypt it. The plain password stays on the jumpbox: ansible/inventory/credentials/postgres-{{ cluster }}/{{ app }}-password.txt
+          # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
+          {{ pgseal_output.stdout | from_yaml | combine(pgseal_extra, recursive=true) | to_nice_yaml(indent=2) }}
+        mode: "0644"
+      vars:
+        pgseal_extra:
+          metadata:
+            annotations:
+              argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          spec:
+            template:
+              metadata:
+                annotations:
+                  reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+                  reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "{{ app_namespace }}"
+                  reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+                  reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "{{ app_namespace }}"
+      when: pgseal_output is changed
+
+    - name: Write the DatabaseRole and Database into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ manifest_file }}"
+        content: |
+          # Role and database of app "{{ app }}" in {{ pg_cluster }} (app namespace {{ app_namespace }}, credentials Secret {{ secret_name }}).
+          # Generated by ansible/playbooks/k8s/postgres-seal-app.yml. Removing this file keeps the role and the data in
+          # PostgreSQL (reclaim policy retain); drop them by hand (kubectl cnpg psql {{ pg_cluster }} -n {{ pg_namespace }}).
+          apiVersion: postgresql.cnpg.io/v1
+          kind: DatabaseRole
+          metadata:
+            name: {{ app }}
+            namespace: {{ pg_namespace }}
+            annotations:
+              argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          spec:
+            cluster:
+              name: {{ pg_cluster }}
+            name: {{ app }}
+            login: true
+            passwordSecret:
+              name: {{ secret_name }}
+            databaseRoleReclaimPolicy: retain
+          ---
+          apiVersion: postgresql.cnpg.io/v1
+          kind: Database
+          metadata:
+            name: {{ app }}
+            namespace: {{ pg_namespace }}
+            annotations:
+              argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          spec:
+            cluster:
+              name: {{ pg_cluster }}
+            name: {{ app }}
+            owner: {{ app }}
+            databaseReclaimPolicy: retain
+        mode: "0644"
+      register: pgseal_manifest
+
+    - name: Next steps
+      ansible.builtin.debug:
+        msg: >-
+          {{ (['Files written: ' ~ (written | map('relpath', repo_root) | join(', ')),
+               'Add both to kubernetes/clusters/' ~ cluster ~ '/platform/postgres/kustomization.yaml (resources:):',
+               '  - app-' ~ app ~ '.yaml',
+               '  - app-' ~ app ~ '-sealedsecret.yaml',
+               'then commit and push from the jumpbox. The app reads Secret ' ~ secret_name ~ ' in namespace ' ~ app_namespace ~ '.'])
+             if written else
+             ['Nothing to do: both files are up to date (use -e reseal=true to re-seal).'] }}
+      vars:
+        written: >-
+          {{ ([sealed_file] if pgseal_output is changed else []) + ([manifest_file] if pgseal_manifest is changed else []) }}

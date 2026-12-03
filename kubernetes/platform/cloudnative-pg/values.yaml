@@ -1,0 +1,15 @@
+# cloudnative-pg values shared by every cluster (chart 0.29.2, operator v1.30.2).
+
+# CRDs rendered by the chart (templates/crds), applied by Argo CD on every sync, so upgrades update them too.
+crds:
+  create: true
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+
+monitoring:
+  podMonitorEnabled: false # no Prometheus in the cluster yet

@@ -1,0 +1,7 @@
+# PostgreSQL base: the namespace databases. The single shared PostgreSQL cluster (CloudNativePG Cluster pg-main) and
+# the per-app roles and databases are cluster-specific and live in kubernetes/clusters/<cluster>/platform/postgres.
+# Needs the CloudNativePG operator (kubernetes/platform/cloudnative-pg).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml

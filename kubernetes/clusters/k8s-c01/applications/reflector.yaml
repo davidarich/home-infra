@@ -1,0 +1,22 @@
+# Reflector: mirrors annotated Secrets into other namespaces (namespace reflector) - used for app database
+# credentials, see README "PostgreSQL".
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: reflector
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/reflector
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: reflector
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true

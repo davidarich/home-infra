@@ -54,14 +54,14 @@ home-infra/
 │   │   ├── site.yml              # Connectivity check
 │   │   ├── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
 │   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup,
-│   │   │                         #   argocd-github-app-seal
+│   │   │                         #   argocd-github-app-seal, postgres-seal-app
 │   │   └── maintenance/          # grow-root-fs
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
 └── kubernetes/                   # GitOps (Argo CD)
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
     │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
-    │                             #   public-apps-access, valkey
+    │                             #   public-apps-access, valkey, cloudnative-pg, postgres, reflector
     ├── apps/                     # Reusable bases of public applications (none yet)
     └── clusters/
         └── k8s-c01/
@@ -548,7 +548,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, Valkey, public apps, the private apps repo, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, Valkey, CloudNativePG + PostgreSQL, Reflector, public apps, the private apps repo, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -589,6 +589,9 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | private-apps-access | Argo CD projects + GitHub App repository credentials | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
 | public-apps-access | Argo CD project `apps` | Limits for public apps declared here – see [Applications](#applications) |
 | Valkey | Operator Helm chart 0.10.1 / operator v0.10.0, Valkey 9.0 | One shared instance `valkey-shared.valkey:6379` for all apps – see [Valkey](#valkey) |
+| CloudNativePG | Helm chart 0.29.2 / operator v1.30.2 | PostgreSQL operator (namespace `cnpg-system`) |
+| PostgreSQL | PostgreSQL 18.7 (`ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie`) | One shared cluster `pg-main-rw.databases:5432` for all apps – see [PostgreSQL](#postgresql) |
+| Reflector | Helm chart 10.0.81 | Mirrors annotated Secrets into other namespaces (app database credentials) |
 
 TLS uses Traefik's self-signed default certificate (browser warning expected) until cert-manager is added.
 
@@ -605,7 +608,8 @@ It installs Argo CD, restores the cluster identity backups if present (see below
 `applications/root.yaml` (the only manual apply – root then manages itself, so later changes to it are just commits), waits for
 the `k8s-c01-root`, `argocd`, `traefik`, `cert-manager`, `sealed-secrets`, `local-path-provisioner` and
 `argo-workflows` Applications to be Synced/Healthy, backs up the cluster identity if there's no backup yet, creates the
-Traefik dashboard basic-auth Secret, installs the `argocd`, `kubeseal` and `argo` CLIs to `~/.local/bin`, and prints
+Traefik dashboard basic-auth Secret, installs the `argocd`, `kubeseal` and `argo` CLIs and the `kubectl cnpg` plugin
+to `~/.local/bin`, and prints
 the URLs. Safe to re-run.
 
 Rebuilding a cluster from scratch: `tofu apply` → `cluster.yml` → `argocd-bootstrap.yml` →
@@ -690,6 +694,12 @@ git-ignored). To change it, edit or delete the file and re-run `argocd-bootstrap
   [UPGRADE.md](https://github.com/valkey-io/valkey-helm/blob/main/valkey-operator/UPGRADE.md) (pre-1.0: upgrades
   can roll every Valkey pod or need spec changes), then bump `version` in `kubernetes/platform/valkey/kustomization.yaml`,
   commit, push. Argo CD applies the new CRDs itself.
+- **CloudNativePG operator:** read the [release notes](https://cloudnative-pg.io/documentation/current/release_notes/),
+  bump `version` in `kubernetes/platform/cloudnative-pg/kustomization.yaml` and `cnpg_plugin_version` in
+  `argocd-bootstrap.yml`, commit, push, re-run the bootstrap for the plugin. Argo CD applies the new CRDs; the operator
+  then restarts the instance manager in each PostgreSQL pod (replica first, then a switchover).
+- **PostgreSQL:** see [PostgreSQL](#postgresql) (minor versions are a tag change in `cluster.yaml`).
+- **Reflector:** bump `version` in `kubernetes/platform/reflector/kustomization.yaml`, commit, push.
 - **Argo Workflows:** in `kubernetes/platform/argo-workflows/kustomization.yaml` bump the chart `version` **and** the
   `v4.x.y` tag in the CRD URLs (both on the chart's appVersion), plus `argo_workflows_version` in
   `argocd-bootstrap.yml`; commit, push, re-run the bootstrap for the CLI.
@@ -992,6 +1002,65 @@ The operator is pre-1.0 (API `valkey.io/v1alpha1`, "not ready for production use
    user to `spec.acl.users` in `valkeycluster.yaml` (example there; `~<user>:*` limits it to keys starting with
    `<user>:`). Private apps: use a neutral user name – the list is in this public repo.
 3. Point the app at the endpoint with that user, and prefix all its keys with `<user>:`.
+
+## PostgreSQL
+
+One PostgreSQL cluster for the whole Kubernetes cluster, shared by every app: CloudNativePG `Cluster` **`pg-main`** in
+the namespace `databases` (`kubernetes/clusters/k8s-c01/platform/postgres/cluster.yaml`), run by the
+[CloudNativePG](https://cloudnative-pg.io/) operator (namespace `cnpg-system`, Application `cloudnative-pg`).
+
+| | |
+|---|---|
+| Pods | 2 instances: 1 primary + 1 streaming replica (hot standby), one per worker (anti-affinity `required`) – plus the operator |
+| Endpoint | `pg-main-rw.databases.svc.cluster.local:5432` (always the primary). `pg-main-ro`: replica only (read-only); `pg-main-r`: any instance |
+| Failover | Automatic: if the primary fails the replica is promoted and `pg-main-rw` follows it; the old primary rejoins as a replica. Replication is asynchronous: a failover can lose the last committed transactions |
+| Storage | 20Gi `local-path` volume per instance, tied to its worker. Not enforced (actual disk use counts) and can't grow in place – see the comments in `cluster.yaml` |
+| Resources | 512Mi requested / 1Gi limit per instance, `shared_buffers 256MB`, `max_connections 200` (all apps together) |
+| Admin | No superuser over the network (`enableSuperuserAccess: false`). On the jumpbox: `kubectl cnpg psql pg-main -n databases` |
+| Backups | **None yet.** The replica covers losing one node, not deleted data or losing both volumes. Planned: Barman Cloud plugin to S3 storage outside the cluster, added without recreating `pg-main` |
+
+The database `app` (owner `app`, credentials in Secret `pg-main-app`) exists only for checks – apps get their own.
+
+**Checks** (jumpbox):
+
+```sh
+kubectl cnpg status pg-main -n databases                       # primary + streaming replica, both ready
+kubectl get svc -n databases                                   # pg-main-rw, pg-main-ro, pg-main-r
+kubectl cnpg psql pg-main -n databases -- -c 'select version()'
+kubectl cnpg promote pg-main pg-main-<n> -n databases          # switchover test: <n> = the current replica
+```
+
+**Adding an app** (one role + database per app; nothing needed in the app's repo for credentials):
+
+1. On the jumpbox, from `ansible/`:
+
+   ```sh
+   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app
+   ```
+
+   It writes `app-<app>.yaml` (a `DatabaseRole` with login and a `Database` owned by it) and
+   `app-<app>-sealedsecret.yaml` (Secret `pg-<app>`, type `kubernetes.io/basic-auth`, keys `username`, `password`,
+   `host`, `port`, `dbname`, `uri`) into `kubernetes/clusters/k8s-c01/platform/postgres/`. The password stays in
+   `ansible/inventory/credentials/postgres-k8s-c01/<app>-password.txt`.
+2. Add both files to `resources:` in that folder's `kustomization.yaml`, commit, push.
+3. The operator creates the role and database; Reflector mirrors Secret `pg-<app>` into the app's namespace (it
+   follows password changes). Point the app at it, e.g. `DATABASE_URL` from key `uri`.
+
+App names land in this public repo (file names, role and database names, the target namespace in the Reflector
+annotations): use neutral names (`app01`) for private apps. Removing an app's files keeps its role and data
+(reclaim policy `retain`) – drop them by hand with `kubectl cnpg psql`. To change a password: delete the password file
+and re-run the playbook with `-e reseal=true`.
+
+**Node maintenance:** draining a worker is blocked while a PostgreSQL instance runs there. Before a drain (e.g.
+`upgrade.yml`), uncomment `nodeMaintenanceWindow` (`inProgress: true`, `reusePVC: true`) in `cluster.yaml`, push, and
+set `inProgress: false` afterwards. If a worker is lost for good, the other instance carries on as primary (promoted
+if needed); delete the stuck instance's PVC and pod and the operator rebuilds it from the primary on a node without
+an instance – with only 2 workers that means once the worker is rebuilt or a third one is added.
+
+**Upgrades:** minor versions (18.x): change the image tag in `cluster.yaml`, commit, push – the operator updates the
+replica, switches over, then updates the old primary. Major versions (19): a deliberate step – CloudNativePG supports an
+offline in-place `pg_upgrade` when the major version in `imageName` changes; take a `pg_dumpall` first while there are
+no backups.
 
 ## Applications
 

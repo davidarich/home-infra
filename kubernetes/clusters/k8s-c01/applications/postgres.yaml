@@ -1,0 +1,29 @@
+# PostgreSQL: the single shared PostgreSQL cluster pg-main (namespace databases), plus the per-app roles, databases
+# and credentials. Run by the CloudNativePG operator (Application "cloudnative-pg").
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: postgres
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/postgres
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: databases
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true
+    retry: # the CRDs and the operator's webhook come from the cloudnative-pg Application
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

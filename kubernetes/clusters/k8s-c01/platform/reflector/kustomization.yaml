@@ -1,0 +1,5 @@
+# Reflector for k8s-c01: the platform base as-is.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/reflector

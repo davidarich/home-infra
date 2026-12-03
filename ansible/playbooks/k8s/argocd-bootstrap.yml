@@ -11,7 +11,8 @@
 # 4. Backs up the cluster identity (if no backup exists yet) to ansible/inventory/credentials/cluster-identity-<cluster>/
 #    (git-ignored, mode 0600). THESE ARE THE MOST SENSITIVE FILES OF THE SETUP - keep an off-host copy.
 # 5. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).
-# 6. Installs the matching argocd, kubeseal and argo (Argo Workflows) CLIs to ~/.local/bin.
+# 6. Installs the matching argocd, kubeseal and argo (Argo Workflows) CLIs and the kubectl cnpg plugin
+#    (CloudNativePG) to ~/.local/bin.
 # Safe to re-run.
 
 - name: Bootstrap Argo CD
@@ -31,6 +32,8 @@
     kubeseal_version: 0.41.2
     # Keep in sync with the Argo Workflows version (chart appVersion) in kubernetes/platform/argo-workflows.
     argo_workflows_version: v4.1.7
+    # Keep in sync with the operator version (chart appVersion) in kubernetes/platform/cloudnative-pg.
+    cnpg_plugin_version: 1.30.2
     # Applications that must be Synced/Healthy before the bootstrap is considered done.
     # (zot isn't waited for: on a brand-new setup it needs its SealedSecret first, see registry-seal-password.yml.)
     bootstrap_apps:
@@ -335,8 +338,23 @@
         mv {{ lookup('env', 'HOME') }}/.local/bin/argo.tmp {{ lookup('env', 'HOME') }}/.local/bin/argo
       when: argo_workflows_version not in bootstrap_argo_cli.stdout | default('')
 
+    - name: Download the kubectl cnpg plugin {{ cnpg_plugin_version }} (checksum-verified)
+      ansible.builtin.get_url:
+        url: https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v{{ cnpg_plugin_version }}/kubectl-cnpg_{{ cnpg_plugin_version }}_linux_x86_64.tar.gz
+        checksum: sha256:https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v{{ cnpg_plugin_version }}/cnpg-{{ cnpg_plugin_version }}-checksums.txt
+        dest: /tmp/kubectl-cnpg-{{ cnpg_plugin_version }}-linux-x86_64.tar.gz
+        mode: "0644"
+
+    # kubectl finds plugins named kubectl-<name> on PATH: "kubectl cnpg status pg-main -n databases".
+    - name: Install the kubectl cnpg plugin to ~/.local/bin
+      ansible.builtin.unarchive:
+        src: /tmp/kubectl-cnpg-{{ cnpg_plugin_version }}-linux-x86_64.tar.gz
+        dest: "{{ lookup('env', 'HOME') }}/.local/bin"
+        remote_src: true
+        include: [kubectl-cnpg]
+
     # Debian's ~/.profile only adds ~/.local/bin to PATH for login shells, and only if it existed at login.
-    - name: Put ~/.local/bin on PATH in new shells (argocd, kubeseal, argo)
+    - name: Put ~/.local/bin on PATH in new shells (argocd, kubeseal, argo, kubectl-cnpg)
       ansible.builtin.lineinfile:
         path: "{{ lookup('env', 'HOME') }}/.bashrc"
         line: 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'

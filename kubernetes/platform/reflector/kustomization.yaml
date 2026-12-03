@@ -1,0 +1,17 @@
+# Reflector base: copies Secrets/ConfigMaps into other namespaces, driven by annotations on the source
+# (reflector.v1.k8s.emberstack.com/*). Used for app database credentials: one Secret in the namespace databases,
+# mirrored into the app's namespace (see README "PostgreSQL"). Copies follow the source when it changes and are
+# deleted with it. Helm chart, pinned.
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: reflector
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: reflector
+    repo: https://emberstack.github.io/helm-charts
+    version: 10.0.81 # reflector v10.0.81
+    releaseName: reflector
+    namespace: reflector
+    valuesFile: values.yaml

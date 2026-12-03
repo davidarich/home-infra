@@ -1,0 +1,74 @@
+# The one PostgreSQL cluster of k8s-c01, shared by every app (see README "PostgreSQL").
+#
+# Topology: 2 instances = 1 primary + 1 streaming replica (hot standby), one per worker (n02, n03). n01 is the tainted
+# control plane, so a 3rd instance would stay Pending: going to 3 needs a third worker (tofu/) rather than tolerating
+# the taint. CloudNativePG fails over automatically: if the primary fails, the replica is promoted and the Service
+# pg-main-rw follows it.
+#
+# Storage: local-path, so each instance's volume is tied to its node. If a node is lost for good, delete the stuck
+# instance's PVC and pod (kubectl delete pvc,pod pg-main-<n> -n databases): the operator recreates it on a node without
+# an instance (with 2 workers: once the lost worker is rebuilt or a third is added) and copies the data from the
+# primary. Before draining a node for maintenance, set nodeMaintenanceWindow below.
+#
+# Clients: pg-main-rw.databases.svc:5432 (primary, read-write). Also pg-main-ro (replica only) and pg-main-r (any).
+# One role + database per app, credentials Secret pg-<app> mirrored into the app's namespace (README "PostgreSQL").
+#
+# No backups yet: the replica covers losing one node, not deleted data or losing both volumes. Backups (Barman Cloud
+# plugin to external S3) are added later without recreating the cluster.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-main
+  namespace: databases
+  annotations:
+    # The CRD comes from the cloudnative-pg Application, which may sync after this one on a fresh cluster.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  instances: 2
+  # Pinned PostgreSQL version. Minor upgrade (18.x): change the tag, commit, push - the operator rolls the replica,
+  # switches over, then updates the old primary. A major upgrade (19) is a deliberate step (README "PostgreSQL").
+  # "standard" image: PostgreSQL plus common extensions (pgvector, pgaudit, pg_failover_slots).
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie
+  primaryUpdateStrategy: unsupervised
+
+  # No postgres superuser password Secret and no superuser logins over the network. Admin work:
+  # kubectl cnpg psql pg-main -n databases (connects inside the primary pod).
+  enableSuperuserAccess: false
+
+  # Only a database "app" owned by role "app" (credentials in Secret pg-main-app), used for checks - not by apps.
+  # Apps get their own role and database (DatabaseRole + Database resources next to this file).
+  bootstrap:
+    initdb:
+      database: app
+      owner: app
+
+  # Sized for every app together. local-path doesn't enforce the size (actual disk usage counts, on the workers' 60 GB
+  # disks, next to the registry's volume) and can't grow a volume in place: to resize, change the size here and
+  # replace the instances one at a time (delete the replica's PVC and pod, then switch over and repeat).
+  storage:
+    storageClass: local-path
+    size: 20Gi
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+    limits:
+      memory: 1Gi
+
+  postgresql:
+    parameters:
+      shared_buffers: 256MB # ~25% of the memory limit
+      effective_cache_size: 768MB
+      max_connections: "200" # for all apps together; use a Pooler (PgBouncer) if apps need more
+
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required # never two instances on one node
+    topologyKey: kubernetes.io/hostname
+
+  # Planned node maintenance (drain, upgrade.yml): uncomment, push, wait for sync; afterwards set inProgress: false.
+  # While in progress the instance on the drained node is stopped and comes back on the same PVC (reusePVC).
+  # nodeMaintenanceWindow:
+  #   inProgress: true
+  #   reusePVC: true
