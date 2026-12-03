@@ -223,13 +223,16 @@ VMs are full clones of the Packer template (`template_vm_id`, default 9000). The
 
 ```hcl
 vms = {
-  "k8s-c01-n01" = { vm_id = 201, control_plane = true, worker = false } # control plane + etcd only
-  "k8s-c01-n02" = { vm_id = 202, disk_gb = 60 }                         # worker
-  "k8s-c01-n03" = { vm_id = 203, disk_gb = 60 }                         # worker
+  "k8s-c01-n01" = { vm_id = 201, control_plane = true, worker = false, memory = 8192 } # control plane + etcd only
+  "k8s-c01-n02" = { vm_id = 202, disk_gb = 60, memory = 8192 }                         # worker
+  "k8s-c01-n03" = { vm_id = 203, disk_gb = 60, memory = 8192 }                         # worker
 }
 ```
 
-The workers have 60 GB disks for container images and local-path volumes (e.g. the registry).
+All three nodes have 8 GiB of memory (the 4 GiB default left the control plane at 100%). The workers have 60 GB
+disks for container images and local-path volumes (e.g. the registry). To change memory, edit `memory` here, shut
+the VMs down from Proxmox (workers first, then the control plane), then `tofu plan -out=...` and apply it while they
+are stopped – the provider starts them again with the new size.
 
 Conventions (enforced by variable validation):
 
