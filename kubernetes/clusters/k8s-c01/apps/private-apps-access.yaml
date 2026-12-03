@@ -1,0 +1,26 @@
+# Argo CD projects + GitHub App credential for private applications (kubernetes/platform/private-apps-access).
+# The private repo's Applications themselves are synced by apps/private-apps.yaml.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: private-apps-access
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/platform/private-apps-access
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry: # the SealedSecret needs the Sealed Secrets CRD (another Application)
+      limit: 10
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m

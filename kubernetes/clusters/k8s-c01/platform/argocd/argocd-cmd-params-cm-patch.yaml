@@ -9,3 +9,7 @@ data:
   # UI and API live under /argocd instead of /.
   server.rootpath: /argocd
   server.basehref: /argocd
+  # Applications may also live in these namespaces ("Applications in any namespace"); only projects that list the
+  # namespace in sourceNamespaces can be used from there (see appprojects.yaml). Read at startup: after changing it,
+  # kubectl -n argocd rollout restart statefulset/argocd-application-controller deploy/argocd-server deploy/argocd-notifications-controller
+  application.namespaces: private-apps

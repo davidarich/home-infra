@@ -6,6 +6,7 @@ namespace: argocd
 resources:
   - ../../../../platform/argocd
   - ingress.yaml
+  - apps-in-any-namespace-rbac.yaml
 patches:
   - path: argocd-cmd-params-cm-patch.yaml
 # Note: argocd-cm "url" (absolute external URL) is not set - Traefik's LoadBalancer IP is auto-assigned by

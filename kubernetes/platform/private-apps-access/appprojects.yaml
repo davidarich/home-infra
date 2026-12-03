@@ -1,0 +1,56 @@
+# Argo CD projects for private applications (repo home-infra-private, see README "Private applications").
+#
+# private-apps-root - used only by the "private-apps" Application (clusters/<cluster>/apps/private-apps.yaml): it may read only
+#   home-infra-private and may only create Applications in the namespace private-apps.
+# private-apps      - used by the Applications defined in home-infra-private. Only Applications in the namespace
+#   private-apps may use it (sourceNamespaces), and Applications there can use no other project - so nothing in
+#   the private repo can switch to "default". It may deploy anywhere except the argocd namespace, and may not
+#   create Argo CD resources itself; cluster-scoped resources are limited to the whitelist below (add kinds here,
+#   in this public repo, when a private app needs them).
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: private-apps-root
+  namespace: argocd
+spec:
+  description: The private-apps Application only (Applications from home-infra-private)
+  sourceRepos:
+    - https://github.com/davidarich/home-infra-private.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: private-apps
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace # CreateNamespace for private-apps
+  namespaceResourceWhitelist:
+    - group: argoproj.io
+      kind: Application
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: private-apps
+  namespace: argocd
+spec:
+  description: Applications defined in home-infra-private
+  sourceNamespaces:
+    - private-apps
+  sourceRepos:
+    - https://github.com/davidarich/*
+  destinations:
+    # Deny entries ("!") take precedence over the wildcard.
+    - server: https://kubernetes.default.svc
+      namespace: "!argocd"
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: ApplicationSet
+    - group: argoproj.io
+      kind: AppProject

@@ -1,0 +1,187 @@
+---
+# Seal the GitHub App credential Argo CD uses for the private repo(s). Run on the jumpbox after argocd-bootstrap.yml
+# (needs the Sealed Secrets controller and kubeseal), from ansible/:
+#   ansible-playbook playbooks/k8s/argocd-github-app-seal.yml -e github_app_id=123456 -e github_app_installation_id=7890123
+#   ansible-playbook playbooks/k8s/argocd-github-app-seal.yml -e reseal=true    # force re-sealing (e.g. new key)
+#
+# Before the first run: copy the App's private key (.pem from GitHub) to
+#   ansible/inventory/credentials/github-app-<cluster>/private-key.pem      (git-ignored; set to mode 0600 here)
+# The IDs are remembered in that folder (app-id.txt, installation-id.txt), so later runs need no -e.
+#
+# 1. Asks GitHub for an installation token with the key and checks the App can see the private repo - a wrong key,
+#    ID or missing installation fails here, before anything is sealed.
+# 2. Seals an Argo CD credential template (secret-type repo-creds) for the URL prefix below into
+#    kubernetes/clusters/<cluster>/platform/private-apps-access/github-app-repo-creds-sealedsecret.yaml - only when
+#    the key/IDs changed or the file is still the placeholder.
+# 3. Does NOT commit: review, then commit and push from the jumpbox; Argo CD creates the Secret.
+#
+# Key rotation: generate a new key in GitHub, replace private-key.pem, run with -e reseal=true, commit + push,
+# check Argo CD still syncs private-apps, then delete the old key in GitHub.
+
+- name: Seal the GitHub App credential for Argo CD
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    github_owner: davidarich
+    private_repo: home-infra-private
+    # Credential template prefix: matches home-infra-private and any repo whose name starts with it - but never the
+    # public home-infra repo (Argo CD would otherwise use the App for it too, even with an anonymous repo entry).
+    repo_creds_url: https://github.com/{{ github_owner }}/{{ private_repo }}
+    reseal: false
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    app_dir: "{{ (playbook_dir ~ '/../../inventory/credentials/github-app-' ~ cluster) | realpath }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    sealed_file: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/platform/private-apps-access/github-app-repo-creds-sealedsecret.yaml"
+    kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check that kubeseal is installed (run argocd-bootstrap.yml first)
+      ansible.builtin.stat:
+        path: "{{ kubeseal }}"
+      register: app_kubeseal
+      failed_when: not app_kubeseal.stat.exists
+
+    - name: Create the credentials directory
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Check that the private key is in place
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/private-key.pem"
+      register: app_key
+      failed_when: not app_key.stat.exists
+
+    - name: Restrict permissions of the private key
+      ansible.builtin.file:
+        path: "{{ app_dir }}/private-key.pem"
+        mode: "0600"
+
+    - name: Remember the App ID and Installation ID (from -e, or from an earlier run)
+      ansible.builtin.copy:
+        content: "{{ item.value }}\n"
+        dest: "{{ app_dir }}/{{ item.file }}"
+        mode: "0600"
+      loop:
+        - { file: app-id.txt, value: "{{ github_app_id | default('') }}" }
+        - { file: installation-id.txt, value: "{{ github_app_installation_id | default('') }}" }
+      loop_control:
+        label: "{{ item.file }}"
+      when: item.value | string | length > 0
+
+    - name: Read the IDs
+      ansible.builtin.set_fact:
+        app_id: "{{ lookup('ansible.builtin.file', app_dir ~ '/app-id.txt', errors='ignore') | default('', true) | trim }}"
+        app_installation_id: "{{ lookup('ansible.builtin.file', app_dir ~ '/installation-id.txt', errors='ignore') | default('', true) | trim }}"
+
+    - name: Check the IDs are known
+      ansible.builtin.assert:
+        that:
+          - app_id is match('^[0-9]+$')
+          - app_installation_id is match('^[0-9]+$')
+        fail_msg: "Pass -e github_app_id=<App ID> -e github_app_installation_id=<Installation ID> (numbers, see README)."
+        quiet: true
+
+    # A GitHub App authenticates with a JWT signed by its private key (RS256), exchanged for an installation token.
+    - name: Ask GitHub for an installation token and list the repositories the App can read
+      ansible.builtin.shell: |
+        set -euo pipefail
+        b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+        now=$(date +%s)
+        header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+        payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64url)
+        sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$KEY" -binary | b64url)
+        jwt="$header.$payload.$sig"
+        token=$(curl -fsS -X POST -H "Authorization: Bearer $jwt" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/app/installations/$INSTALLATION_ID/access_tokens" \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+        curl -fsS -H "Authorization: Bearer $token" -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/installation/repositories?per_page=100" \
+          | python3 -c 'import json,sys; [print(r["full_name"]) for r in json.load(sys.stdin)["repositories"]]'
+      args:
+        executable: /bin/bash
+      environment:
+        APP_ID: "{{ app_id }}"
+        INSTALLATION_ID: "{{ app_installation_id }}"
+        KEY: "{{ app_dir }}/private-key.pem"
+      register: app_repos
+      changed_when: false
+
+    - name: Check the App can read {{ github_owner }}/{{ private_repo }}
+      ansible.builtin.assert:
+        that: (github_owner ~ '/' ~ private_repo) in app_repos.stdout_lines
+        fail_msg: >-
+          The App works but isn't installed on {{ github_owner }}/{{ private_repo }} - add the repository to the
+          installation (GitHub: Settings > Applications > Installed GitHub Apps > Configure).
+          It can read: {{ app_repos.stdout_lines | join(', ') }}
+        success_msg: "The App can read: {{ app_repos.stdout_lines | join(', ') }}"
+
+    # Re-seal only when something changed: sealing produces new ciphertext every time.
+    - name: Fingerprint the key and IDs
+      ansible.builtin.set_fact:
+        app_fingerprint: >-
+          {{ (lookup('ansible.builtin.file', app_dir ~ '/private-key.pem') ~ app_id ~ app_installation_id ~ repo_creds_url) | hash('sha256') }}
+
+    - name: Read the fingerprint of the last sealing
+      ansible.builtin.set_fact:
+        app_sealed_fingerprint: "{{ lookup('ansible.builtin.file', app_dir ~ '/sealed-fingerprint.txt', errors='ignore') | default('', true) | trim }}"
+
+    - name: Check whether the SealedSecret is still the placeholder
+      ansible.builtin.command: "grep -q 'encryptedData: {}' {{ sealed_file }}"
+      register: app_placeholder
+      changed_when: false
+      failed_when: false
+
+    - name: Seal the credential template with the cluster's key
+      ansible.builtin.command:
+        argv: ["{{ kubeseal }}", --controller-namespace, sealed-secrets, --controller-name, sealed-secrets-controller, --format, yaml]
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: github-app-repo-creds
+            namespace: argocd
+            labels:
+              argocd.argoproj.io/secret-type: repo-creds
+          type: Opaque
+          data:
+            type: {{ 'git' | b64encode }}
+            url: {{ repo_creds_url | b64encode }}
+            githubAppID: {{ app_id | b64encode }}
+            githubAppInstallationID: {{ app_installation_id | b64encode }}
+            githubAppPrivateKey: {{ lookup('ansible.builtin.file', app_dir ~ '/private-key.pem') | b64encode }}
+      register: app_sealed
+      when: app_placeholder.rc == 0 or app_fingerprint != app_sealed_fingerprint or reseal | bool
+      no_log: true
+
+    - name: Write the SealedSecret into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ sealed_file }}"
+        content: |
+          # GitHub App credential template for Argo CD: {{ repo_creds_url }}* (Secret github-app-repo-creds).
+          # Generated by ansible/playbooks/k8s/argocd-github-app-seal.yml - only the cluster's Sealed Secrets
+          # controller can decrypt it. The private key stays on the jumpbox: ansible/inventory/credentials/github-app-{{ cluster }}/
+          # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
+          {{ app_sealed.stdout | from_yaml | combine({'metadata': {'annotations': {'argocd.argoproj.io/sync-options': 'SkipDryRunOnMissingResource=true'}}}, recursive=true) | to_nice_yaml(indent=2) }}
+        mode: "0644"
+      when: app_sealed is changed
+
+    - name: Remember what was sealed
+      ansible.builtin.copy:
+        content: "{{ app_fingerprint }}\n"
+        dest: "{{ app_dir }}/sealed-fingerprint.txt"
+        mode: "0600"
+      when: app_sealed is changed
+
+    - name: Next steps
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['SealedSecret written: ' ~ sealed_file,
+              'Commit and push it from the jumpbox:',
+              '  cd ' ~ repo_root ~ ' && git add ' ~ (sealed_file | relpath(repo_root)) ~ ' && git commit -m "Seal GitHub App credential for Argo CD" && git push']
+             if app_sealed is changed else
+             ['Nothing to do: the SealedSecret already matches the key and IDs (use -e reseal=true to force).'] }}
