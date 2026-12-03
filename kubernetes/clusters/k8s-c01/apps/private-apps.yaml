@@ -12,9 +12,9 @@ spec:
   source:
     repoURL: https://github.com/davidarich/home-infra-private.git
     targetRevision: main
+    # Directory source, not recursive (Argo CD's default): only the Application files at the top of applications/.
+    # Don't write "directory: {recurse: false}" - Argo CD strips it from the live object and the root app loops OutOfSync.
     path: kubernetes/clusters/k8s-c01/applications
-    directory:
-      recurse: false # only the Application files at the top of applications/
   destination:
     server: https://kubernetes.default.svc
     namespace: private-apps
