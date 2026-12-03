@@ -9,3 +9,5 @@ resources:
   # Apps (add both files of each app):
   # - app-app-01.yaml
   # - app-app-01-sealedsecret.yaml
+  - app-apptracker.yaml
+  - app-apptracker-sealedsecret.yaml
