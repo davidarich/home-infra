@@ -1112,9 +1112,11 @@ jumpbox with certbot's manual DNS challenge and sealed into the overlay:
 ```sh
 cd ~/home-infra/ansible
 ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=<overlay> -e app_namespace=<ns> -e secret=<tls secret> -e domains=<host1,host2>
-# No certificate yet, or it expires within 30 days: it stops and prints the certbot command. Run that - it shows one
-# TXT record per hostname (_acme-challenge.<host>) to add at the DNS host and waits; add them, wait a minute,
-# confirm. Run the playbook again: it seals the certificate. Then commit and push; delete the TXT records.
+# No certificate yet, or it expires within 30 days: it stops and says to run
+#   bash inventory/credentials/letsencrypt/certbot-<first host>.sh
+# (as ansible - not with sudo, which would put the certificate in /etc/letsencrypt). certbot shows one TXT record per
+# hostname (_acme-challenge.<host>) to add at the DNS host and waits; add them, wait a minute, confirm. Run the
+# playbook again: it seals the certificate. Then commit and push; delete the TXT records.
 ```
 
 Certificates last at most 90 days (Let's Encrypt is shortening this); `verify.yml` fails when one has fewer than 14

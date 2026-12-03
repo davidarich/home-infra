@@ -11,9 +11,11 @@
 # secret        - the TLS Secret's name (the Ingress's tls[].secretName)
 # domains       - comma-separated hostnames on the certificate; the first one names it (certbot's certificate name)
 #
-# 1. Installs certbot. If there's no certificate yet, or it expires within renew_days (30), stops and prints the
-#    certbot command to run - interactive: it shows a TXT record per hostname (_acme-challenge.<hostname>) to add at
-#    the DNS host and waits until you confirm. Add them, wait a minute, confirm; afterwards delete them.
+# 1. Installs certbot and writes the certbot command for this certificate to a script,
+#    inventory/credentials/letsencrypt/certbot-<first domain>.sh (run it as ansible, without sudo). If there's no
+#    certificate yet, or it expires within renew_days (30), stops and says to run that script - interactive: it shows a
+#    TXT record per hostname (_acme-challenge.<hostname>) to add at the DNS host and waits until you confirm. Add them,
+#    wait a minute, confirm; afterwards delete them.
 #    Certificates and the account key: ansible/inventory/credentials/letsencrypt/ (git-ignored).
 # 2. Seals Secret <secret> (type kubernetes.io/tls) into kubernetes/clusters/<cluster>/apps/<app>/<secret>-sealedsecret.yaml
 #    - when that file doesn't hold this certificate yet (its fingerprint is in the file's header) or -e reseal=true.
@@ -35,10 +37,9 @@
     overlay_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/apps/{{ app }}"
     sealed_file: "{{ overlay_dir }}/{{ secret }}-sealedsecret.yaml"
     kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
-    certbot_command: >-
-      certbot certonly --manual --preferred-challenges dns --cert-name {{ domain_list[0] }}
-      {{ domain_list | map('regex_replace', '^', '-d ') | join(' ') }}
-      --config-dir {{ certbot_dir }} --work-dir /tmp/certbot --logs-dir /tmp/certbot
+    certbot_script: "{{ certbot_dir }}/certbot-{{ domain_list[0] }}.sh"
+    # As shown to the user (relative to ansible/, where the playbook is run): short enough not to be wrapped.
+    certbot_run: "bash {{ certbot_script | relpath((playbook_dir ~ '/../..') | realpath) }}"
   environment:
     KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
   tasks:
@@ -80,6 +81,26 @@
         state: directory
         mode: "0700"
 
+    - name: Write the certbot command for this certificate
+      ansible.builtin.copy:
+        dest: "{{ certbot_script }}"
+        mode: "0700"
+        content: |
+          #!/bin/bash
+          # Get or renew the Let's Encrypt certificate for {{ domain_list | join(', ') }} (manual DNS challenge).
+          # Written by ansible/playbooks/k8s/tls-seal-cert.yml. Run as ansible (not with sudo), then run the playbook again.
+          set -e
+          if [ "$(id -u)" = 0 ]; then echo "Run this as ansible, not with sudo." >&2; exit 1; fi
+          exec certbot certonly --manual --preferred-challenges dns             --cert-name {{ domain_list[0] }}           {% for d in domain_list %}
+            -d {{ d }}           {% endfor %}
+            --config-dir {{ certbot_dir }}             --work-dir /tmp/certbot --logs-dir /tmp/certbot
+
+    - name: Check for a certificate certbot put in /etc/letsencrypt (run with sudo)
+      ansible.builtin.stat:
+        path: /etc/letsencrypt/live/{{ domain_list[0] }}/fullchain.pem
+      register: tlsseal_etc
+      become: true
+
     - name: Read the certificate
       ansible.builtin.shell: |
         set -o pipefail
@@ -99,17 +120,25 @@
         msg:
           - "{{ 'No certificate yet in ' ~ cert_dir if tlsseal_cert.stdout_lines[0] == 'missing' else
                 'The certificate expires on ' ~ tlsseal_cert.stdout_lines[1] ~ ' (within ' ~ renew_days ~ ' days)' }}."
-          - "Run (interactive; add the TXT records it shows at the DNS host, wait a minute, then confirm):"
-          - "  {{ certbot_command }}"
+          - "Run (as ansible, no sudo; add the TXT records it shows at the DNS host, wait a minute, then confirm):"
+          - "  {{ certbot_run }}"
           - "then run this playbook again. To seal the current certificate anyway: -e renew_days=0"
-      when: tlsseal_cert.stdout_lines[0] in ['missing', 'renew']
+      when: tlsseal_cert.stdout_lines[0] == 'renew' or (tlsseal_cert.stdout_lines[0] == 'missing' and not tlsseal_etc.stat.exists)
+
+    - name: Stop - the certificate is in /etc/letsencrypt
+      ansible.builtin.fail:
+        msg:
+          - "certbot ran with sudo (or without --config-dir), so the certificate is in /etc/letsencrypt, owned by root."
+          - "Either move it to {{ certbot_dir }} (copy /etc/letsencrypt/*, chown to ansible,"
+          - "replace /etc/letsencrypt in renewal/{{ domain_list[0] }}.conf), or get a new one with: {{ certbot_run }}"
+      when: tlsseal_cert.stdout_lines[0] == 'missing' and tlsseal_etc.stat.exists
 
     - name: Check that the certificate covers every hostname
       ansible.builtin.assert:
         that: domain_list | difference(tlsseal_cert.stdout_lines[3].split(',')) | length == 0
         fail_msg: >-
           The certificate is for {{ tlsseal_cert.stdout_lines[3] }}, not all of {{ domain_list | join(',') }}.
-          Re-issue it: {{ certbot_command }}
+          Re-issue it: {{ certbot_run }}
 
     - name: Check whether the SealedSecret already holds this certificate
       ansible.builtin.command:
