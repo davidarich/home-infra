@@ -1,4 +1,5 @@
-# App of apps for k8s-c01: every Application manifest in clusters/k8s-c01/apps/ is deployed by Argo CD.
+# App of apps for k8s-c01: every Application manifest in clusters/k8s-c01/applications/ (platform components and
+# public apps) is deployed by Argo CD.
 # This is the only Application applied by hand (ansible/playbooks/k8s/argocd-bootstrap.yml).
 apiVersion: argoproj.io/v1alpha1
 kind: Application
@@ -10,7 +11,7 @@ spec:
   source:
     repoURL: https://github.com/davidarich/home-infra.git
     targetRevision: main
-    path: kubernetes/clusters/k8s-c01/apps
+    path: kubernetes/clusters/k8s-c01/applications
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd

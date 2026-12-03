@@ -7,7 +7,7 @@
 # 2. Restores the cluster identity backups, if present (Sealed Secrets sealing key, cluster CA) - so a rebuilt
 #    cluster can decrypt the SealedSecrets in git and keeps the CA clients already trust.
 # 3. Applies kubernetes/clusters/<cluster>/root.yaml (app of apps) - from then on Argo CD syncs everything
-#    under kubernetes/clusters/<cluster>/apps from GitHub (branch main). PUSH CHANGES BEFORE RUNNING THIS.
+#    under kubernetes/clusters/<cluster>/applications from GitHub (branch main). PUSH CHANGES BEFORE RUNNING THIS.
 # 4. Backs up the cluster identity (if no backup exists yet) to ansible/inventory/credentials/cluster-identity-<cluster>/
 #    (git-ignored, mode 0600). THESE ARE THE MOST SENSITIVE FILES OF THE SETUP - keep an off-host copy.
 # 5. Creates the Traefik dashboard basic-auth Secret (password kept outside git, see below).

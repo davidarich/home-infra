@@ -1,10 +1,12 @@
 # Argo CD projects for private applications (repo home-infra-private, see README "Private applications").
+# Public apps declared in this repo use the project "apps" (kubernetes/platform/public-apps-access) with the same limits.
 #
-# private-apps-root - used only by the "private-apps" Application (clusters/<cluster>/apps/private-apps.yaml): it may read only
+# private-apps-root - used only by the "private-apps" Application (clusters/<cluster>/applications/private-apps.yaml): it may read only
 #   home-infra-private and may only create Applications in the namespace private-apps.
 # private-apps      - used by the Applications defined in home-infra-private. Only Applications in the namespace
 #   private-apps may use it (sourceNamespaces), and Applications there can use no other project - so nothing in
-#   the private repo can switch to "default". It may deploy anywhere except the argocd namespace, and may not
+#   the private repo can switch to "default". Sources: any repo of the account (Argo CD can read a private one only
+#   if the GitHub App is installed on it and argocd-github-app-seal.yml has sealed its credential). It may deploy anywhere except the argocd namespace, and may not
 #   create Argo CD resources itself; cluster-scoped resources are limited to the whitelist below (add kinds here,
 #   in this public repo, when a private app needs them).
 ---

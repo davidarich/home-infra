@@ -60,11 +60,13 @@ home-infra/
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
 └── kubernetes/                   # GitOps (Argo CD)
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, sealed-secrets, local-path-provisioner, zot,
-    │                             #   argo-workflows, private-apps-access
+    │                             #   argo-workflows, private-apps-access, public-apps-access
+    ├── apps/                     # Reusable bases of public applications (none yet)
     └── clusters/
         └── k8s-c01/
             ├── root.yaml         # App of apps (applied once by argocd-bootstrap.yml)
-            ├── apps/             # One Argo CD Application per component
+            ├── applications/     # One Argo CD Application per platform component and per public app
+            ├── apps/             # This cluster's overlays of kubernetes/apps/* (none yet)
             └── platform/         # This cluster's overlays of kubernetes/platform/*
 ```
 
@@ -542,7 +544,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, the private apps repo, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, public apps, the private apps repo, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -551,15 +553,19 @@ Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own instal
 ```
 kubernetes/
 ├── platform/<feature>/                    # reusable base, defaults only (no cluster-specific values)
+├── apps/<app>/                            # reusable base of a public application
 └── clusters/<cluster>/
-    ├── root.yaml                          # app of apps: deploys every Application in apps/
-    ├── apps/<feature>.yaml                # Argo CD Application -> clusters/<cluster>/platform/<feature>
-    └── platform/<feature>/                # this cluster's overlay: ../../../../platform/<feature> + patches
+    ├── root.yaml                          # app of apps: deploys every Application in applications/
+    ├── applications/<name>.yaml           # Argo CD Application -> clusters/<cluster>/platform/<feature> or apps/<app>
+    ├── platform/<feature>/                # this cluster's overlay: ../../../../platform/<feature> + patches
+    └── apps/<app>/                        # this cluster's overlay: ../../../../apps/<app> + patches
 ```
 
 To add a cluster feature (ingress, log ingestion, ...): create the base in `kubernetes/platform/<feature>/`, the
-overlay in `kubernetes/clusters/k8s-c01/platform/<feature>/`, and an Application in
-`kubernetes/clusters/k8s-c01/apps/<feature>.yaml`. Commit and push – Argo CD deploys it.
+overlay in `kubernetes/clusters/k8s-c01/platform/<feature>/`, and an Application (project `default`) in
+`kubernetes/clusters/k8s-c01/applications/<feature>.yaml`. Commit and push – Argo CD deploys it. Applications that
+aren't part of the platform follow the same pattern with `apps` in place of `platform` – see
+[Applications](#applications). `home-infra-private` uses the same layout.
 
 Helm charts are wrapped in Kustomize (`helmCharts:` in the platform base; Argo CD runs Kustomize with
 `--enable-helm`). A Kustomize overlay can't add Helm values to a chart inflated in its base, so cluster-specific
@@ -574,7 +580,8 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | Sealed Secrets | Helm chart 2.22.0 / controller v0.41.2 | Encrypted secrets in git – see [Secrets in git](#secrets-in-git-sealed-secrets) |
 | Zot | Helm chart 0.1.136 / Zot v2.1.23 | Container registry at `https://192.168.1.209` – see [Container registry](#container-registry-zot) |
 | Argo Workflows | Helm chart 2.0.20 / Argo Workflows v4.1.7 | `https://192.168.1.205/workflows/` – see [Argo Workflows](#argo-workflows) |
-| private-apps-access | Argo CD projects + GitHub App credential | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
+| private-apps-access | Argo CD projects + GitHub App repository credentials | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
+| public-apps-access | Argo CD project `apps` | Limits for public apps declared here – see [Applications](#applications) |
 
 TLS uses Traefik's self-signed default certificate (browser warning expected) until cert-manager is added.
 
@@ -854,21 +861,49 @@ Images from the in-cluster registry work the same way (`image: 192.168.1.209/<na
 that should stay in git go under `kubernetes/` like any other manifest (e.g. `WorkflowTemplate`s and `CronWorkflow`s in
 namespace `workflows`), deployed by Argo CD.
 
+## Applications
+
+Applications that aren't part of the platform (anything you run *on* the cluster) are declared in `kubernetes/apps/`
+when their manifests can be public, and in the private repo when they can't (see
+[Private applications](#private-applications)). Both use the same pattern as the platform, with `apps` in place of
+`platform`.
+
+To add a public app:
+
+1. Base: `kubernetes/apps/<app>/` (`kustomization.yaml` + manifests; Helm charts via Kustomize `helmCharts:`).
+2. Cluster overlay: `kubernetes/clusters/k8s-c01/apps/<app>/kustomization.yaml` with
+   `resources: [../../../../apps/<app>]` plus cluster-specific patches.
+3. Application: `kubernetes/clusters/k8s-c01/applications/<app>.yaml` with `spec.project: apps`, `repoURL:
+   https://github.com/davidarich/home-infra.git`, `path: kubernetes/clusters/k8s-c01/apps/<app>`, a destination
+   namespace and `CreateNamespace=true` (copy a platform Application and change those fields).
+
+Commit and push – the root app picks it up within about 3 minutes.
+
+**Limits** (project `apps`, `kubernetes/platform/public-apps-access/appproject.yaml` – the same as for private apps):
+any namespace except `argocd`; no Argo CD resources (`Application`, `ApplicationSet`, `AppProject`); cluster-scoped
+resources only `Namespace` – add kinds to `clusterResourceWhitelist` when an app needs them; sources only this repo.
+It guards against mistakes rather than securing anything: whoever can push here could also use project `default`.
+
+Keep public and private apps in separate namespaces – Argo CD warns (`SharedResourceWarning`) when two
+Applications manage the same resource.
+
 ## Private applications
 
-Applications whose manifests shouldn't be public live in the private repo **`home-infra-private`**. Argo CD reads it
-with a read-only **GitHub App**; the only thing this public repo reveals is that repo's name.
+Applications whose manifests shouldn't be public are declared in the private repo **`home-infra-private`**; their
+source can live there or in further private repos with any name. Argo CD reads them with a read-only **GitHub App**.
+The only thing this public repo reveals is the name `home-infra-private` – the other repos are named only in
+`home-infra-private` and inside encrypted credentials.
 
 | Piece | Where |
 |---|---|
-| `private-apps` Application – syncs `kubernetes/clusters/k8s-c01/applications/` from `home-infra-private` into the namespace `private-apps` (the private repo's equivalent of `root.yaml`) | `kubernetes/clusters/k8s-c01/apps/private-apps.yaml` |
+| `private-apps` Application – syncs `kubernetes/clusters/k8s-c01/applications/` from `home-infra-private` into the namespace `private-apps` (the private repo's equivalent of `root.yaml`) | `kubernetes/clusters/k8s-c01/applications/private-apps.yaml` |
 | Projects `private-apps-root` / `private-apps` – the limits | `kubernetes/platform/private-apps-access/appprojects.yaml` |
-| GitHub App credential template (SealedSecret) for `https://github.com/davidarich/home-infra-private*` | `kubernetes/clusters/k8s-c01/platform/private-apps-access/` |
+| GitHub App repository credentials (SealedSecrets), one per private repo the App is installed on | `kubernetes/clusters/k8s-c01/platform/private-apps-access/` |
 | `application.namespaces: private-apps` + the RBAC it needs | `kubernetes/clusters/k8s-c01/platform/argocd/` |
 
-`home-infra-private` uses the same layout as this repo, with `apps` in place of `platform`: shared app bases in
-`kubernetes/apps/<app>/`, cluster overlays in `kubernetes/clusters/<cluster>/apps/<app>/`, and the Argo CD
-Applications in `kubernetes/clusters/<cluster>/applications/` (see that repo's README).
+`home-infra-private` uses the same layout as this repo: shared app bases in `kubernetes/apps/<app>/`, cluster
+overlays in `kubernetes/clusters/<cluster>/apps/<app>/`, and the Argo CD Applications in
+`kubernetes/clusters/<cluster>/applications/` (see that repo's README).
 
 **Limits** (project `private-apps`; enforced because Applications in the namespace `private-apps` can only use
 projects that list it in `sourceNamespaces`):
@@ -876,18 +911,37 @@ projects that list it in `sourceNamespaces`):
 - Deploys to any namespace except `argocd`; no Argo CD resources (`Application`, `ApplicationSet`, `AppProject`).
 - Cluster-scoped resources: only `Namespace`. To allow another kind (e.g. a CRD for a private app), add it to
   `clusterResourceWhitelist` in `appprojects.yaml` – a deliberate change in this public repo.
+- Sources: any repo under `github.com/davidarich`; a private one only once its credential is sealed (below).
 - The `private-apps` Application itself (project `private-apps-root`) may only create Applications in `private-apps`.
 
-The credential template only covers repos whose name starts with `home-infra-private` (so the public `home-infra`
-is never fetched through the App). Name further private repos `home-infra-private-<something>` and install the App
-on them – nothing else to change.
+**Credentials:** `argocd-github-app-seal.yml` asks GitHub which repos the App is installed on and seals one Argo CD
+repository credential (exact URL + the App's ID and key) for each **private** one. The URLs are encrypted and the
+Secret names are hashes, so the file only shows how many repos there are. Public repos are skipped, so this repo is
+always read without credentials and keeps syncing even if the App breaks.
+
+**Using another private repo** (any name):
+
+1. GitHub → **Settings → Applications → Installed GitHub Apps → (the App) → Configure** → add the repo.
+2. On the jumpbox, re-seal and commit (no `-e` needed after the first run):
+
+   ```sh
+   cd ~/home-infra && git pull && cd ansible
+   ansible-playbook playbooks/k8s/argocd-github-app-seal.yml
+   cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/private-apps-access/github-app-repos-sealedsecrets.yaml \
+     && git commit -m "Seal GitHub App repository credentials for Argo CD" && git push
+   ```
+
+3. In `home-infra-private`, point an Application at it: `repoURL: https://github.com/davidarich/<repo>.git`.
+
+Removing a repo from the installation and re-running removes its credential.
 
 ### GitHub App setup (once)
 
 1. GitHub → **Settings → Developer settings → GitHub Apps → New GitHub App**: a unique name, any homepage URL,
    **Webhook off**, Repository permissions **Contents: Read-only**, installable **Only on this account**.
 2. On the App's page note the **App ID**, then **Generate a private key** (downloads a `.pem`).
-3. **Install App** → **Only select repositories** → `home-infra-private`. The URL you land on ends in the
+3. **Install App** → **Only select repositories** → `home-infra-private` (plus any other private repo with app
+   source). The URL you land on ends in the
    **Installation ID** (`.../settings/installations/<id>`).
 4. Copy the key to the jumpbox and delete the local copy:
 
@@ -903,16 +957,17 @@ on them – nothing else to change.
    scp -i keys/ansible_ed25519 ~/Downloads/<downloaded-key-file>.pem ansible@192.168.1.199:home-infra/ansible/inventory/credentials/github-app-k8s-c01/private-key.pem
    ```
 
-5. On the jumpbox, check the App and seal the credential, then commit it:
+5. On the jumpbox, check the App and seal the credentials, then commit them:
 
    ```sh
    cd ~/home-infra/ansible
    ansible-playbook playbooks/k8s/argocd-github-app-seal.yml -e github_app_id=<App ID> -e github_app_installation_id=<Installation ID>
-   cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/private-apps-access/github-app-repo-creds-sealedsecret.yaml      && git commit -m "Seal GitHub App credential for Argo CD" && git push
+   cd ~/home-infra && git add kubernetes/clusters/k8s-c01/platform/private-apps-access/github-app-repos-sealedsecrets.yaml \
+     && git commit -m "Seal GitHub App repository credentials for Argo CD" && git push
    ```
 
 The playbook first asks GitHub for a token with the key and checks that the App can see `home-infra-private`, so
-a wrong key or ID fails before anything is sealed. The IDs are remembered on the jumpbox, so later runs need no `-e`.
+a wrong key or ID fails before anything is sealed. It also prints which repos it sealed and which public ones it skipped. The IDs are remembered on the jumpbox, so later runs need no `-e`.
 
 **Key rotation:** generate a new key in GitHub, replace `private-key.pem` on the jumpbox, run the playbook with
 `-e reseal=true`, commit and push, check that `private-apps` still syncs, then delete the old key in GitHub.

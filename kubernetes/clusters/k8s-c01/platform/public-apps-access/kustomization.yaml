@@ -1,0 +1,5 @@
+# Public applications access for k8s-c01: the shared project "apps" (no cluster-specific changes yet).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/public-apps-access

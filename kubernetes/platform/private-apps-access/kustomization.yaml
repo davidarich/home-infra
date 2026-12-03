@@ -1,6 +1,6 @@
 # Access for private applications (repo home-infra-private, see README "Private applications"): the Argo CD
-# projects that limit what the private repo can deploy. Used by kubernetes/clusters/<cluster>/platform/private-apps-access,
-# which adds the cluster's GitHub App credential (a SealedSecret - sealed for that cluster's key).
+# projects that limit what the private repos can deploy. Used by kubernetes/clusters/<cluster>/platform/private-apps-access,
+# which adds the cluster's GitHub App repository credentials (SealedSecrets - sealed for that cluster's key).
 # Kept out of platform/argocd because argocd-bootstrap.yml applies that overlay with kubectl before the
 # SealedSecret CRD exists. Needs "application.namespaces: private-apps" in argocd-cmd-params-cm (platform/argocd overlay).
 apiVersion: kustomize.config.k8s.io/v1beta1

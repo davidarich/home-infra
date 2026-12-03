@@ -1,0 +1,31 @@
+# Argo CD project for public applications: Applications in clusters/<cluster>/applications/ that deploy
+# kubernetes/clusters/<cluster>/apps/<app> from this repo. Platform components stay on "default".
+#
+# Same limits as "private-apps" (kubernetes/platform/private-apps-access): any namespace except argocd, no Argo CD
+# resources, cluster-scoped resources only from the whitelist (add kinds here when an app needs them). A guardrail
+# against mistakes, not a security boundary - anyone who can push here can also use "default".
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: apps
+  namespace: argocd
+spec:
+  description: Public applications declared in home-infra
+  sourceRepos:
+    - https://github.com/davidarich/home-infra.git
+  destinations:
+    # Deny entries ("!") take precedence over the wildcard.
+    - server: https://kubernetes.default.svc
+      namespace: "!argocd"
+    - server: https://kubernetes.default.svc
+      namespace: "*"
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace
+  namespaceResourceBlacklist:
+    - group: argoproj.io
+      kind: Application
+    - group: argoproj.io
+      kind: ApplicationSet
+    - group: argoproj.io
+      kind: AppProject

@@ -1,0 +1,8 @@
+# Access for public applications declared in this repo (kubernetes/apps/<app>, see README "Applications"): the Argo CD
+# project "apps" that limits what they can deploy. Used by kubernetes/clusters/<cluster>/platform/public-apps-access.
+# Kept out of platform/argocd because argocd-bootstrap.yml applies that overlay with kubectl in the same run that
+# creates the AppProject CRD.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - appproject.yaml

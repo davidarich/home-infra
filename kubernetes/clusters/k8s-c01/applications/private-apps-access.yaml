@@ -1,5 +1,5 @@
-# Argo CD projects + GitHub App credential for private applications (kubernetes/platform/private-apps-access).
-# The private repo's Applications themselves are synced by apps/private-apps.yaml.
+# Argo CD projects + GitHub App repository credentials for private applications (kubernetes/platform/private-apps-access).
+# The private repo's Applications themselves are synced by applications/private-apps.yaml.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -18,7 +18,7 @@ spec:
     automated:
       prune: true
       selfHeal: true
-    retry: # the SealedSecret needs the Sealed Secrets CRD (another Application)
+    retry: # the SealedSecrets need the Sealed Secrets CRD (another Application)
       limit: 10
       backoff:
         duration: 10s

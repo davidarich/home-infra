@@ -1,6 +1,6 @@
-# Private applications access for k8s-c01: the shared projects plus this cluster's GitHub App credential.
+# Private applications access for k8s-c01: the shared projects plus this cluster's GitHub App repository credentials.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../../../../platform/private-apps-access
-  - github-app-repo-creds-sealedsecret.yaml
+  - github-app-repos-sealedsecrets.yaml
