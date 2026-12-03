@@ -49,3 +49,7 @@ packer-manifest.json*
 
 # --- SSH keys (generated locally, never committed) ---
 keys/
+
+# --- Kubernetes ---
+# Helm charts kustomize downloads when rendering locally with --enable-helm
+kubernetes/**/charts/
