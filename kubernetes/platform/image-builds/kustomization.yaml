@@ -23,5 +23,9 @@ configMapGenerator:
   - name: image-builds
     literals:
       - concurrent-builds=1 # semaphore: builds running at the same time; the rest queue
+    options:
+      labels:
+        # Required for workflow parameters read from a ConfigMap ("registry" in the template).
+        workflows.argoproj.io/configmap-type: Parameter
 generatorOptions:
   disableNameSuffixHash: true # referenced by name from the template (and as a semaphore)
