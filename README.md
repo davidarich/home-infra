@@ -64,8 +64,8 @@ home-infra/
     ├── apps/                     # Reusable bases of public applications (none yet)
     └── clusters/
         └── k8s-c01/
-            ├── root.yaml         # App of apps (applied once by argocd-bootstrap.yml)
-            ├── applications/     # One Argo CD Application per platform component and per public app
+            ├── applications/     # One Argo CD Application per platform component and per public app, plus
+            │                     #   root.yaml (app of apps, created by argocd-bootstrap.yml, then self-managed)
             ├── apps/             # This cluster's overlays of kubernetes/apps/* (none yet)
             └── platform/         # This cluster's overlays of kubernetes/platform/*
 ```
@@ -555,7 +555,7 @@ kubernetes/
 ├── platform/<feature>/                    # reusable base, defaults only (no cluster-specific values)
 ├── apps/<app>/                            # reusable base of a public application
 └── clusters/<cluster>/
-    ├── root.yaml                          # app of apps: deploys every Application in applications/
+    ├── applications/root.yaml             # app of apps: deploys every Application in applications/, itself included
     ├── applications/<name>.yaml           # Argo CD Application -> clusters/<cluster>/platform/<feature> or apps/<app>
     ├── platform/<feature>/                # this cluster's overlay: ../../../../platform/<feature> + patches
     └── apps/<app>/                        # this cluster's overlay: ../../../../apps/<app> + patches
@@ -594,7 +594,8 @@ cd ~/home-infra && git pull && cd ansible
 ansible-playbook playbooks/k8s/argocd-bootstrap.yml
 ```
 
-It installs Argo CD, restores the cluster identity backups if present (see below), applies `root.yaml`, waits for
+It installs Argo CD, restores the cluster identity backups if present (see below), applies
+`applications/root.yaml` (the only manual apply – root then manages itself, so later changes to it are just commits), waits for
 the `k8s-c01-root`, `argocd`, `traefik`, `cert-manager`, `sealed-secrets`, `local-path-provisioner` and
 `argo-workflows` Applications to be Synced/Healthy, backs up the cluster identity if there's no backup yet, creates the
 Traefik dashboard basic-auth Secret, installs the `argocd`, `kubeseal` and `argo` CLIs to `~/.local/bin`, and prints
@@ -896,7 +897,7 @@ The only thing this public repo reveals is the name `home-infra-private` – the
 
 | Piece | Where |
 |---|---|
-| `private-apps` Application – syncs `kubernetes/clusters/k8s-c01/applications/` from `home-infra-private` into the namespace `private-apps` (the private repo's equivalent of `root.yaml`) | `kubernetes/clusters/k8s-c01/applications/private-apps.yaml` |
+| `private-apps` Application – syncs `kubernetes/clusters/k8s-c01/applications/` from `home-infra-private` into the namespace `private-apps` (the private repo's equivalent of the root app) | `kubernetes/clusters/k8s-c01/applications/private-apps.yaml` |
 | Projects `private-apps-root` / `private-apps` – the limits | `kubernetes/platform/private-apps-access/appprojects.yaml` |
 | GitHub App repository credentials (SealedSecrets), one per private repo the App is installed on | `kubernetes/clusters/k8s-c01/platform/private-apps-access/` |
 | `application.namespaces: private-apps` + the RBAC it needs | `kubernetes/clusters/k8s-c01/platform/argocd/` |

@@ -1,6 +1,6 @@
 # Private applications: syncs the Application manifests in the private repo home-infra-private
 # (kubernetes/clusters/k8s-c01/applications/) into the namespace private-apps - the private repo's equivalent of
-# root.yaml. Argo CD reads the private repos with the GitHub App credentials, and the projects private-apps-root /
+# the root app. Argo CD reads the private repos with the GitHub App credentials, and the projects private-apps-root /
 # private-apps set the limits - both from applications/private-apps-access.yaml.
 apiVersion: argoproj.io/v1alpha1
 kind: Application

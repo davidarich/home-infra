@@ -1,0 +1,26 @@
+# App of apps for k8s-c01: every Application manifest in clusters/k8s-c01/applications/ (platform components,
+# public apps - and this file) is deployed by Argo CD.
+# Self-managed: ansible/playbooks/k8s/argocd-bootstrap.yml creates it once, then Argo CD syncs changes to this file
+# like any other Application. Exception: if this folder is ever renamed or moved, apply the new file by hand once
+# (kubectl apply -f <new path>/root.yaml) - root can't see its own manifest in a folder it doesn't read yet.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: k8s-c01-root
+  namespace: argocd
+  annotations:
+    # Never let root prune itself (e.g. if this file is deleted or moved by mistake).
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/applications
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argocd
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
