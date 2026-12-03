@@ -61,7 +61,7 @@ home-infra/
 └── kubernetes/                   # GitOps (Argo CD)
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
     │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
-    │                             #   public-apps-access
+    │                             #   public-apps-access, valkey
     ├── apps/                     # Reusable bases of public applications (none yet)
     └── clusters/
         └── k8s-c01/
@@ -548,7 +548,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, public apps, the private apps repo, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, Valkey, public apps, the private apps repo, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -588,6 +588,7 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | image-builds | ClusterWorkflowTemplate `image-build`, BuildKit v0.35.1 (rootless) | Builds images from GitHub repos and pushes them to Zot – see [In-cluster image builds](#in-cluster-image-builds) |
 | private-apps-access | Argo CD projects + GitHub App repository credentials | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
 | public-apps-access | Argo CD project `apps` | Limits for public apps declared here – see [Applications](#applications) |
+| Valkey | Operator Helm chart 0.10.1 / operator v0.10.0, Valkey 9.0 | One shared instance `valkey-shared.valkey:6379` for all apps – see [Valkey](#valkey) |
 
 TLS uses Traefik's self-signed default certificate (browser warning expected) until cert-manager is added.
 
@@ -685,6 +686,10 @@ git-ignored). To change it, edit or delete the file and re-run `argocd-bootstrap
 - **Traefik, cert-manager, Sealed Secrets, Zot:** bump `version` in `kubernetes/platform/<component>/kustomization.yaml`,
   commit, push. For Sealed Secrets also bump `kubeseal_version` in `argocd-bootstrap.yml` and re-run it.
 - **local-path-provisioner:** bump the version in the manifest URL in its `kustomization.yaml`.
+- **Valkey operator:** read the chart's
+  [UPGRADE.md](https://github.com/valkey-io/valkey-helm/blob/main/valkey-operator/UPGRADE.md) (pre-1.0: upgrades
+  can roll every Valkey pod or need spec changes), then bump `version` in `kubernetes/platform/valkey/kustomization.yaml`,
+  commit, push. Argo CD applies the new CRDs itself.
 - **Argo Workflows:** in `kubernetes/platform/argo-workflows/kustomization.yaml` bump the chart `version` **and** the
   `v4.x.y` tag in the CRD URLs (both on the chart's appVersion), plus `argo_workflows_version` in
   `argocd-bootstrap.yml`; commit, push, re-run the bootstrap for the CLI.
@@ -950,6 +955,43 @@ a CronWorkflow: `argo submit -n workflows --from clusterworkflowtemplate/image-b
 
 Pods of successful builds are deleted right away (podGC), so their logs are gone afterwards; failed ones stay for
 14 days. The CronWorkflows keep their last 3 successful and 3 failed runs.
+
+## Valkey
+
+One Valkey instance (Redis-compatible) for the whole cluster, shared by every app, run by the official
+[Valkey operator](https://github.com/valkey-io/valkey-operator) in the namespace `valkey`
+(`kubernetes/clusters/k8s-c01/platform/valkey/valkeycluster.yaml`). The operator only watches that namespace, so
+there is no second instance.
+
+| | |
+|---|---|
+| Pods | 3 containers: operator (1) + ValkeyCluster `shared`: 1 shard = 1 primary + 1 replica (metrics exporter off) |
+| Endpoint | `valkey-shared.valkey.svc.cluster.local:6379` (headless Service) – use a **cluster-aware client**; it discovers the primary and follows `MOVED` redirects |
+| Consistency | Every key lives on the one primary; apps read and write there, the replica is a standby. Replication is asynchronous: a failover can lose the last writes |
+| Failover | Automatic: the operator promotes a replica if the primary fails (the old primary comes back as the new replica) |
+| Persistence | **None** (data in memory, kept on the replica). Survives losing either Valkey pod, not both at once (full cluster shutdown, simultaneous restarts). With persistence, a single-shard cluster can't fail over without a manual takeover – and it can't be added or removed later without recreating the instance |
+| Memory | `maxmemory 256mb` (pod limit 512Mi), `maxmemory-policy noeviction`: when full, writes fail (`OOM`) instead of evicting another app's keys |
+
+The operator is pre-1.0 (API `valkey.io/v1alpha1`, "not ready for production use" upstream).
+
+**Adding an app** (one ACL user per app, limited to its own key prefix):
+
+1. Generate a password and seal it twice on the jumpbox – once for Valkey (namespace `valkey`), once for the app
+   (its own namespace; a SealedSecret only decrypts in the namespace it was sealed for). The key in the `valkey`
+   copy must be the user name:
+
+   ```sh
+   U=app-01; NS=my-app; P=$(openssl rand -base64 32 | tr -d '/+=')
+   kubectl create secret generic valkey-user-$U -n valkey --from-literal=$U="$P" --dry-run=client -o yaml \
+     | kubeseal --format yaml > kubernetes/clusters/k8s-c01/platform/valkey/user-$U-sealedsecret.yaml
+   kubectl create secret generic valkey -n $NS --from-literal=username=$U --from-literal=password="$P" \
+     --dry-run=client -o yaml | kubeseal --format yaml > <the app's overlay>/valkey-sealedsecret.yaml
+   ```
+
+2. Add `user-<user>-sealedsecret.yaml` to `kubernetes/clusters/k8s-c01/platform/valkey/kustomization.yaml` and the
+   user to `spec.acl.users` in `valkeycluster.yaml` (example there; `~<user>:*` limits it to keys starting with
+   `<user>:`). Private apps: use a neutral user name – the list is in this public repo.
+3. Point the app at the endpoint with that user, and prefix all its keys with `<user>:`.
 
 ## Applications
 

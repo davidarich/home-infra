@@ -1,0 +1,19 @@
+# Valkey base: the official Valkey operator (Helm chart, pinned, CRDs included), installed into the namespace valkey
+# and restricted to it. The single shared Valkey instance (ValkeyCluster) is cluster-specific and lives in
+# kubernetes/clusters/<cluster>/platform/valkey.
+# The operator is pre-1.0 (API valkey.io/v1alpha1). Upgrade: read the chart's UPGRADE.md, bump the chart version,
+# commit, push. Argo CD applies the CRDs from the chart on every sync, so the "Helm doesn't upgrade CRDs" step
+# in UPGRADE.md is done for you.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: valkey
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: valkey-operator
+    repo: https://valkey.io/valkey-helm
+    version: 0.10.1 # operator v0.10.0
+    releaseName: valkey-operator
+    namespace: valkey
+    includeCRDs: true # ValkeyCluster/ValkeyNode CRDs live in the chart's crds/ folder
+    valuesFile: values.yaml

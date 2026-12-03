@@ -1,0 +1,51 @@
+# The one Valkey instance of k8s-c01, shared by every app (see README "Valkey").
+#
+# Topology: cluster mode (the only mode the operator supports) with 1 shard = 1 primary + 1 replica, 2 pods
+# (3 with the operator).
+# Apps read and write the primary; the replica is a hot standby.
+#
+# No persistence, on purpose: with a single shard Valkey can't run its own failover election, and with persistence
+# the operator then waits for a manual takeover (valkey.io/force-takeover annotation) instead of failing over. Without
+# persistence the operator promotes the replica automatically. Data survives losing either pod, NOT both at once
+# (e.g. a full cluster shutdown). Persistence can't be added or removed later: changing this means recreating the
+# instance.
+#
+# Clients: headless Service valkey-shared.valkey.svc.cluster.local:6379, cluster-aware client, ACL user per app.
+apiVersion: valkey.io/v1alpha1
+kind: ValkeyCluster
+metadata:
+  name: shared
+  namespace: valkey
+  annotations:
+    # The CRD is installed by the same sync (operator chart in the base).
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  shards: 1
+  replicasPerShard: 1
+  exporter:
+    enabled: false # no Prometheus yet; saves a sidecar container in every pod
+  config:
+    maxmemory: "256mb"
+    # Shared by every app: reject writes when full rather than silently evicting another app's keys.
+    maxmemory-policy: "noeviction"
+  resources:
+    requests:
+      cpu: 50m
+      memory: 384Mi
+    limits:
+      memory: 512Mi # headroom above maxmemory for replication buffers and the fork during a full resync
+  scheduling:
+    node:
+      spread:
+        shard:
+          mode: Preferred # primary and replica on different nodes when there are enough workers
+  # One user per app, each limited to its own key and channel prefix. The password Secret lives in this namespace,
+  # key = user name; seal a second copy into the app's namespace for the app (see README "Valkey").
+  # acl:
+  #   users:
+  #     - name: app-01
+  #       password:
+  #         type: Secret
+  #         secret:
+  #           name: valkey-user-app-01
+  #       permissions: "~app-01:* &app-01:* +@all -@admin -@dangerous"

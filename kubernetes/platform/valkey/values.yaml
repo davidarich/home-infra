@@ -1,0 +1,12 @@
+# valkey-operator values shared by every cluster (chart 0.10.1).
+manager:
+  # Only reconcile ValkeyClusters in the namespace valkey: one shared instance per Kubernetes cluster, nothing
+  # elsewhere can create another.
+  watchNamespaces:
+    - valkey
+rbac:
+  # Bind the operator's permissions with a RoleBinding in valkey instead of a ClusterRoleBinding.
+  namespaced: true
+metrics:
+  serviceMonitor:
+    enabled: false # no Prometheus in the cluster yet

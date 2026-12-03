@@ -1,0 +1,6 @@
+# Valkey for k8s-c01: the shared operator base plus this cluster's single shared Valkey instance.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../platform/valkey
+  - valkeycluster.yaml
