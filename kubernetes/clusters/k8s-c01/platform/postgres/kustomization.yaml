@@ -12,3 +12,6 @@ resources:
   # - app-app01.yaml
   # - app-app01-sealedsecret.yaml
   # - db-app01.yaml
+  - app-job-hunter-web.yaml
+  - app-job-hunter-web-sealedsecret.yaml
+  - db-job-hunter.yaml

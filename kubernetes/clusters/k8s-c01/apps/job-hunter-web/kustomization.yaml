@@ -16,7 +16,7 @@ namespace: job-hunter
 resources:
   - https://github.com/davidarich/job-hunter-web//kubernetes?ref=890c47408713ec08f98ecf23a7893be797064701
   # DJANGO_SECRET_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
-  # - app-tracker-secrets-sealedsecret.yaml
+  - app-tracker-secrets-sealedsecret.yaml
 components:
   - ../../../../apps/job-hunter-web
 images:
