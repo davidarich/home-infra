@@ -1,0 +1,11 @@
+# Image builds of job-hunter-web (https://github.com/davidarich/job-hunter-web, public): its Dockerfile has
+# three targets - web, api and mcp - pushed as <registry>/job-hunter-web, job-hunter-web-api and job-hunter-web-mcp.
+# Each CronWorkflow checks every 5 minutes and builds when the repo has a new commit (context = the whole repo), so
+# all three get the same tag: the short commit. The image-builds semaphore runs them one after the other.
+# Uses the ClusterWorkflowTemplate image-build (kubernetes/platform/image-builds, README "In-cluster image builds").
+# Run now: argo submit -n workflows --from cronwf/build-job-hunter-web [-p force=true]   (likewise -api, -mcp)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: workflows
+resources:
+  - cronworkflows.yaml

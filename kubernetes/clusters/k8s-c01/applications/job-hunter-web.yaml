@@ -1,0 +1,26 @@
+# job-hunter-web: job application tracker (web, API, MCP server) from the public repo davidarich/job-hunter-web,
+# with its database in the shared PostgreSQL cluster pg-main. Images: Application job-hunter-web-builds.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: job-hunter-web
+  namespace: argocd
+spec:
+  project: apps
+  source:
+    repoURL: https://github.com/davidarich/home-infra.git
+    targetRevision: main
+    path: kubernetes/clusters/k8s-c01/apps/job-hunter-web
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: job-hunter
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry: # the database Secret is mirrored in by Reflector, the images come from the builds
+      limit: 10
+      backoff:
+        duration: 30s
+        factor: 2
+        maxDuration: 5m

@@ -1,0 +1,68 @@
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: build-job-hunter-web
+spec:
+  schedules:
+    - "*/5 * * * *"
+  concurrencyPolicy: Forbid # never two checks/builds of the same image at once
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: image-build
+      clusterScope: true
+    arguments:
+      parameters:
+        - name: repo
+          value: davidarich/job-hunter-web
+        - name: image
+          value: job-hunter-web
+        - name: target
+          value: web
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: build-job-hunter-web-api
+spec:
+  schedules:
+    - "*/5 * * * *"
+  concurrencyPolicy: Forbid # never two checks/builds of the same image at once
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: image-build
+      clusterScope: true
+    arguments:
+      parameters:
+        - name: repo
+          value: davidarich/job-hunter-web
+        - name: image
+          value: job-hunter-web-api
+        - name: target
+          value: api
+---
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: build-job-hunter-web-mcp
+spec:
+  schedules:
+    - "*/5 * * * *"
+  concurrencyPolicy: Forbid # never two checks/builds of the same image at once
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  workflowSpec:
+    workflowTemplateRef:
+      name: image-build
+      clusterScope: true
+    arguments:
+      parameters:
+        - name: repo
+          value: davidarich/job-hunter-web
+        - name: image
+          value: job-hunter-web-mcp
+        - name: target
+          value: mcp

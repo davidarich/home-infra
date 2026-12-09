@@ -1,0 +1,55 @@
+# job-hunter-web on k8s-c01: https://job-hunter.home.daveri.ch (site, /api/) and https://job-hunter-mcp.home.daveri.ch (MCP).
+# Base: the app repo's kubernetes/ folder at one commit, adapted by kubernetes/apps/job-hunter-web (Component). The base
+# names its namespace and resources app-tracker*: the namespace is replaced below (job-hunter, shared with later apps),
+# the resource names stay until the app repo renames them.
+#
+# Release a new version: once its three images are built (job-hunter-web-builds; argo list -n workflows or
+# verify.yml), set the commit below - the full SHA in the base URL and the short one (7 characters) as all three
+# image tags - then commit and push. Manifests and images then always come from the same commit.
+#
+# Hostnames: under *.home.daveri.ch, a wildcard DNS record -> 192.168.1.205 (Traefik). Certificate: the wildcard
+# *.home.daveri.ch is Traefik's default (platform/traefik, README "Public hostnames and certificates"), so the Ingress
+# lists its hosts without a secretName.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: job-hunter
+resources:
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=890c47408713ec08f98ecf23a7893be797064701
+  # DJANGO_SECRET_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
+  # - app-tracker-secrets-sealedsecret.yaml
+components:
+  - ../../../../apps/job-hunter-web
+images:
+  - name: app-tracker
+    newName: 192.168.1.209/job-hunter-web
+    newTag: 890c474
+  - name: app-tracker-api
+    newName: 192.168.1.209/job-hunter-web-api
+    newTag: 890c474
+  - name: app-tracker-mcp
+    newName: 192.168.1.209/job-hunter-web-mcp
+    newTag: 890c474
+configMapGenerator:
+  - name: app-tracker-config
+    behavior: merge
+    literals:
+      - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost
+      - DJANGO_OAUTH_ISSUER=https://job-hunter.home.daveri.ch
+      - DJANGO_MCP_RESOURCE_URL=https://job-hunter-mcp.home.daveri.ch/mcp
+patches:
+  - target:
+      kind: Ingress
+      name: app-tracker
+    patch: |-
+      - op: replace
+        path: /spec/tls/0/hosts
+        value: [job-hunter.home.daveri.ch, job-hunter-mcp.home.daveri.ch]
+      # No secretName: Traefik serves the wildcard default certificate.
+      - op: remove
+        path: /spec/tls/0/secretName
+      - op: replace
+        path: /spec/rules/0/host
+        value: job-hunter.home.daveri.ch
+      - op: replace
+        path: /spec/rules/1/host
+        value: job-hunter-mcp.home.daveri.ch
