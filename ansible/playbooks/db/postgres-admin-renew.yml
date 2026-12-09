@@ -29,9 +29,11 @@
     artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
     cert_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster ~ '/pgadmin' }}"
     cert_files: [pgadmin.crt, pgadmin.key, ca.crt]
-    kubectl: kubectl
+    kubectl: "{{ artifacts_dir }}/kubectl"
   environment:
     KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+    # kubectl finds the cnpg plugin (kubectl-cnpg, installed by argocd-bootstrap.yml) on PATH.
+    PATH: "{{ lookup('env', 'HOME') }}/.local/bin:{{ lookup('env', 'PATH') }}"
   tasks:
     - name: Check that the certificate was set up
       ansible.builtin.stat:
