@@ -1076,6 +1076,8 @@ PostgreSQL sees the client's real address. To use another address, change it in 
    ```
 
    `verify-ca`, not `verify-full`: the server certificate has no IP address in its names.
+   DBeaver (JDBC) can't read the PEM key: use `pgadmin.pk8` (converted by the playbook) as the client key, with SSL mode
+   `verify-ca`, `ca.crt` as the CA and `pgadmin.crt` as the client certificate.
 
 The certificate lasts about 90 days and isn't renewed automatically: `verify.yml` warns under 14 days. Renew on the
 jumpbox with `ansible-playbook playbooks/db/postgres-admin-renew.yml` (does nothing with more than 30 days left unless

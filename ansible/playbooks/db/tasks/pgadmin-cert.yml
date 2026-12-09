@@ -54,6 +54,18 @@
     label: "{{ item.file }}"
   no_log: true
 
+# Java/JDBC clients (DBeaver) can't read the PEM key: they need it as unencrypted PKCS#8 DER.
+- name: Convert the key for Java clients (pgadmin.pk8)
+  ansible.builtin.command: openssl pkcs8 -topk8 -inform PEM -outform DER -nocrypt -in pgadmin.key -out pgadmin.pk8
+  args:
+    chdir: "{{ cert_dir }}"
+  changed_when: true
+
+- name: Restrict permissions of the converted key
+  ansible.builtin.file:
+    path: "{{ cert_dir }}/pgadmin.pk8"
+    mode: "0600"
+
 - name: Check that the certificate is for pgadmin and signed by the CA the server trusts
   ansible.builtin.shell: |
     set -o pipefail
@@ -71,23 +83,61 @@
   register: pgcert_enddate
   changed_when: false
 
+- name: Build the copy commands for the client
+  ansible.builtin.set_fact:
+    pgcert_source: "{{ lookup('env', 'USER') }}@{{ jumpbox_ip | default('192.168.1.199') }}"
+
+- name: Build the copy commands for the client (one per file)
+  ansible.builtin.set_fact:
+    pgcert_copy_commands: >-
+      {{ cert_files | map('regex_replace', '^', 'scp ' ~ pgcert_source ~ ':' ~ cert_dir ~ '/') | map('regex_replace', '$', ' .') | list }}
+
 - name: Write the connection hint
   ansible.builtin.copy:
     dest: "{{ cert_dir }}/connect.txt"
     mode: "0644"
     content: |
-      Copy pgadmin.crt, pgadmin.key and ca.crt to the client ({{ client_ip }}), key readable by its owner only
-      (chmod 600 pgadmin.key), then:
+      1. Copy the files to the client ({{ client_ip }}). PowerShell, in the folder to keep them in, one command per file:
 
-      psql "host={{ pg_lb_ip }} port=5432 dbname=postgres user=pgadmin sslmode=verify-ca sslcert=pgadmin.crt sslkey=pgadmin.key sslrootcert=ca.crt"
+      {% for c in pgcert_copy_commands %}
+         {{ c }}
+      {% endfor %}
+
+      2. Restrict the private keys to your user (PowerShell):
+
+         icacls pgadmin.key /inheritance:r
+         icacls pgadmin.key /grant:r "${env:USERNAME}:R"
+         icacls pgadmin.pk8 /inheritance:r
+         icacls pgadmin.pk8 /grant:r "${env:USERNAME}:R"
+
+         (Linux/macOS client: chmod 600 pgadmin.key pgadmin.pk8)
+
+      3. Connect.
+
+         psql (uses pgadmin.key):
+           psql "host={{ pg_lb_ip }} port=5432 dbname=postgres user=pgadmin sslmode=verify-ca sslcert=pgadmin.crt sslkey=pgadmin.key sslrootcert=ca.crt"
+
+         DBeaver / JDBC: host {{ pg_lb_ip }}, port 5432, database postgres, user pgadmin, no password. SSL tab: Use SSL,
+         mode verify-ca, root certificate = ca.crt, SSL certificate = pgadmin.crt, SSL key = pgadmin.pk8 (the converted
+         key: JDBC can't read pgadmin.key).
 
       verify-ca, not verify-full: the server certificate has no IP address in its names.
       Valid until {{ pgcert_enddate.stdout | regex_replace('^notAfter=', '') }}; renew with playbooks/db/postgres-admin-renew.yml.
 
 - name: Done
   ansible.builtin.debug:
-    msg:
-      - "Files in {{ cert_dir }}: {{ cert_files | join(', ') }}, connect.txt"
-      - "{{ pgcert_enddate.stdout | regex_replace('^notAfter=', 'Valid until ') }}"
-      - "Copy to {{ client_ip }} (local PC): scp {{ lookup('env', 'USER') }}@<jumpbox>:{{ cert_dir }}/{pgadmin.crt,pgadmin.key,ca.crt} <dir on the client>"
-      - "On the client: chmod 600 pgadmin.key (Linux/macOS), then the psql command in connect.txt"
+    msg: >-
+      {{ ['Files in ' ~ cert_dir ~ ': ' ~ (cert_files | join(', ')) ~ ', connect.txt (the same instructions as below)',
+          pgcert_enddate.stdout | regex_replace('^notAfter=', 'Valid until '),
+          '',
+          '1. Local PC (PowerShell) on ' ~ client_ip ~ ', in the folder to keep the files in - copy each file:']
+         + pgcert_copy_commands
+         + ['',
+            '2. Local PC (PowerShell): restrict the private keys to your user:',
+            'icacls pgadmin.key /inheritance:r',
+            'icacls pgadmin.key /grant:r "${env:USERNAME}:R"',
+            'icacls pgadmin.pk8 /inheritance:r',
+            'icacls pgadmin.pk8 /grant:r "${env:USERNAME}:R"',
+            '',
+            '3. psql: psql "host=' ~ pg_lb_ip ~ ' port=5432 dbname=postgres user=pgadmin sslmode=verify-ca sslcert=pgadmin.crt sslkey=pgadmin.key sslrootcert=ca.crt"',
+            '   DBeaver: SSL tab, mode verify-ca, root certificate ca.crt, SSL certificate pgadmin.crt, SSL key pgadmin.pk8'] }}

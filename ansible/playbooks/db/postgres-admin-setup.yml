@@ -28,7 +28,7 @@
     force: false
     artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
     cert_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster ~ '/pgadmin' }}"
-    cert_files: [pgadmin.crt, pgadmin.key, ca.crt]
+    cert_files: [pgadmin.crt, pgadmin.key, pgadmin.pk8, ca.crt]
     kubectl: "{{ artifacts_dir }}/kubectl"
   environment:
     KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
