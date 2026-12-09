@@ -4,3 +4,4 @@ kind: Kustomization
 resources:
   - ../../../../platform/valkey
   - valkeycluster.yaml
+  - user-app01-sealedsecret.yaml

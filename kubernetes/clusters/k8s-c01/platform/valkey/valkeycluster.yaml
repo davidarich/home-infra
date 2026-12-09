@@ -49,3 +49,12 @@ spec:
   #         secret:
   #           name: valkey-user-app-01
   #       permissions: "~app-01:* &app-01:* +@all -@admin -@dangerous"
+  acl:
+    users:
+      - name: app01
+        password:
+          type: Secret
+          secret:
+            name: valkey-user-app01
+        # app01's key names are fixed in its code and don't start with the user name.
+        permissions: "~scrape:* ~run:* ~ratelimit:* ~robots:* &scrape:* &run:* &ratelimit:* &robots:* +@all -@admin -@dangerous"
