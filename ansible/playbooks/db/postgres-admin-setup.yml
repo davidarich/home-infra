@@ -1,0 +1,105 @@
+---
+# Initial setup of the PostgreSQL admin role pgadmin: issue its TLS client certificate (the role, the pg_hba rules and
+# the LoadBalancer come from git: kubernetes/clusters/<cluster>/platform/postgres/admin.yaml and cluster.yaml).
+# Run on the jumpbox, from ansible/, AFTER pushing those files and Argo CD having synced them:
+#   ansible-playbook playbooks/db/postgres-admin-setup.yml -e client_ip=192.168.1.66
+#
+# client_ip - the one address allowed to log in as pgadmin. It must be the address in cluster.yaml (pg_hba); here it
+#             only goes into the printed hints, and the playbook fails if it isn't in pg_hba.
+#
+# 1. Checks: kubectl cnpg plugin, pg-main healthy, role pgadmin exists and is a superuser, Service pg-main-lb has an
+#    address and externalTrafficPolicy Local, pg_hba names client_ip and requires a certificate.
+# 2. Issues the certificate (Secret pgadmin-client in namespace databases, signed by the cluster's client CA) and
+#    writes pgadmin.crt, pgadmin.key (0600), ca.crt and connect.txt to
+#    ansible/inventory/credentials/postgres-<cluster>/pgadmin/ (git-ignored).
+# 3. Prints the expiry (about 90 days) and how to copy the files to the client.
+# Refuses to run again once the files exist: use postgres-admin-renew.yml (or -e force=true to start over).
+
+- name: Set up the PostgreSQL admin role certificate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    pg_cluster: pg-main
+    pg_namespace: databases
+    pg_lb_service: pg-main-lb
+    cert_secret: pgadmin-client
+    force: false
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    cert_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster ~ '/pgadmin' }}"
+    cert_files: [pgadmin.crt, pgadmin.key, ca.crt]
+    kubectl: kubectl
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - client_ip is defined
+          - client_ip is regex('^([0-9]{1,3}\.){3}[0-9]{1,3}$')
+        fail_msg: "Usage: -e client_ip=<the one address allowed to log in as pgadmin>"
+
+    - name: Check whether the certificate files already exist
+      ansible.builtin.stat:
+        path: "{{ cert_dir }}/pgadmin.crt"
+      register: pgadmin_existing
+
+    - name: Refuse to overwrite an existing certificate
+      ansible.builtin.fail:
+        msg: >-
+          {{ cert_dir }}/pgadmin.crt exists. Renew with playbooks/db/postgres-admin-renew.yml, or start over with
+          -e force=true.
+      when: pgadmin_existing.stat.exists and not force | bool
+
+    - name: Check that the kubectl cnpg plugin is installed
+      ansible.builtin.command: "{{ kubectl }} cnpg version"
+      changed_when: false
+
+    - name: Read the cluster
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get cluster {{ pg_cluster }} -o json"
+      register: pgadmin_cluster_json
+      changed_when: false
+
+    - name: Check that the cluster is healthy and pg_hba has the pgadmin rules
+      ansible.builtin.assert:
+        that:
+          - pgadmin_cluster.status.phase == 'Cluster in healthy state'
+          - pgadmin_cluster.status.currentPrimary is defined
+          - pgadmin_hba | select('search', 'hostssl +all +pgadmin +' ~ (client_ip | regex_escape) ~ '/32 +cert') | list | length == 1
+        fail_msg: >-
+          {{ pg_cluster }} isn't healthy (phase: {{ pgadmin_cluster.status.phase | default('unknown') }}), or its
+          pg_hba doesn't allow pgadmin from {{ client_ip }} with "cert". Check postgresql.pg_hba in cluster.yaml, push,
+          and wait for Argo CD to sync.
+      vars:
+        pgadmin_cluster: "{{ pgadmin_cluster_json.stdout | from_json }}"
+        pgadmin_hba: "{{ pgadmin_cluster.spec.postgresql.pg_hba | default([]) }}"
+
+    - name: Check that pgadmin exists and is a superuser
+      ansible.builtin.command: >-
+        {{ kubectl }} -n {{ pg_namespace }} exec {{ (pgadmin_cluster_json.stdout | from_json).status.currentPrimary }}
+        -c postgres -- psql -tAc "select rolsuper and rolcanlogin from pg_roles where rolname = 'pgadmin'"
+      register: pgadmin_role
+      changed_when: false
+      failed_when: pgadmin_role.stdout | trim != 't'
+
+    - name: Read the LoadBalancer Service
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get svc {{ pg_lb_service }} -o json"
+      register: pgadmin_svc_json
+      changed_when: false
+
+    - name: Check the LoadBalancer address and traffic policy
+      ansible.builtin.assert:
+        that:
+          - pgadmin_svc.status.loadBalancer.ingress is defined
+          - pgadmin_svc.spec.externalTrafficPolicy == 'Local'
+        fail_msg: >-
+          Service {{ pg_lb_service }} has no external address yet or externalTrafficPolicy isn't Local (the client
+          address must reach PostgreSQL unchanged). Check cluster.yaml and the Argo CD sync.
+      vars:
+        pgadmin_svc: "{{ pgadmin_svc_json.stdout | from_json }}"
+
+    - name: Issue the certificate
+      ansible.builtin.include_tasks: tasks/pgadmin-cert.yml
+      vars:
+        pg_lb_ip: "{{ (pgadmin_svc_json.stdout | from_json).status.loadBalancer.ingress[0].ip }}"

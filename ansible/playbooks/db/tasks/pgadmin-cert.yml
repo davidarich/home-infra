@@ -1,0 +1,85 @@
+---
+# Shared by postgres-admin-setup.yml and postgres-admin-renew.yml: (re)issue the client certificate of the PostgreSQL
+# admin role pgadmin and write it to the jumpbox. Expects the vars of the including playbook (kubectl, pg_cluster,
+# pg_namespace, cert_secret, cert_dir, pg_lb_ip, client_ip, cert_files).
+
+- name: Create the certificate directory
+  ansible.builtin.file:
+    path: "{{ cert_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Keep the current certificate files as *.old
+  ansible.builtin.copy:
+    src: "{{ cert_dir }}/{{ item }}"
+    dest: "{{ cert_dir }}/{{ item }}.old"
+    remote_src: true
+    mode: "0600"
+  loop: "{{ cert_files }}"
+  failed_when: false
+
+- name: Delete the old certificate Secret (the plugin refuses to overwrite it)
+  ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} delete secret {{ cert_secret }} --ignore-not-found"
+  changed_when: true
+
+- name: Issue the client certificate (signed by the cluster's client CA)
+  ansible.builtin.command: >-
+    {{ kubectl }} cnpg certificate {{ cert_secret }} --cnpg-cluster {{ pg_cluster }} --cnpg-user pgadmin
+    -n {{ pg_namespace }}
+  changed_when: true
+
+- name: Read the Secret
+  ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get secret {{ cert_secret }} -o json"
+  register: pgcert_secret
+  changed_when: false
+  no_log: true
+
+- name: Write the certificate, key and CA to the jumpbox
+  ansible.builtin.copy:
+    dest: "{{ cert_dir }}/{{ item.file }}"
+    content: "{{ (pgcert_secret.stdout | from_json).data[item.key] | b64decode }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - { file: pgadmin.crt, key: tls.crt, mode: "0644" }
+    - { file: pgadmin.key, key: tls.key, mode: "0600" }
+    - { file: ca.crt, key: ca.crt, mode: "0644" }
+  loop_control:
+    label: "{{ item.file }}"
+
+- name: Check that the certificate is for pgadmin and signed by the CA the server trusts
+  ansible.builtin.shell: |
+    set -o pipefail
+    openssl x509 -noout -subject -in pgadmin.crt | grep -Eq 'CN *= *pgadmin$'
+    openssl verify -CAfile ca.crt pgadmin.crt
+  args:
+    chdir: "{{ cert_dir }}"
+    executable: /bin/bash
+  changed_when: false
+
+- name: Read the expiry date
+  ansible.builtin.command: openssl x509 -noout -enddate -in pgadmin.crt
+  args:
+    chdir: "{{ cert_dir }}"
+  register: pgcert_enddate
+  changed_when: false
+
+- name: Write the connection hint
+  ansible.builtin.copy:
+    dest: "{{ cert_dir }}/connect.txt"
+    mode: "0644"
+    content: |
+      Copy pgadmin.crt, pgadmin.key and ca.crt to the client ({{ client_ip }}), key readable by its owner only
+      (chmod 600 pgadmin.key), then:
+
+      psql "host={{ pg_lb_ip }} port=5432 dbname=postgres user=pgadmin sslmode=verify-ca sslcert=pgadmin.crt sslkey=pgadmin.key sslrootcert=ca.crt"
+
+      verify-ca, not verify-full: the server certificate has no IP address in its names.
+      Valid until {{ pgcert_enddate.stdout | regex_replace('^notAfter=', '') }}; renew with playbooks/db/postgres-admin-renew.yml.
+
+- name: Done
+  ansible.builtin.debug:
+    msg:
+      - "Files in {{ cert_dir }}: {{ cert_files | join(', ') }}, connect.txt"
+      - "{{ pgcert_enddate.stdout | regex_replace('^notAfter=', 'Valid until ') }}"
+      - "Copy to {{ client_ip }} (local PC): scp {{ lookup('env', 'USER') }}@<jumpbox>:{{ cert_dir }}/{pgadmin.crt,pgadmin.key,ca.crt} <dir on the client>"
+      - "On the client: chmod 600 pgadmin.key (Linux/macOS), then the psql command in connect.txt"

@@ -1,0 +1,18 @@
+# Superuser role pgadmin of pg-main: no password, so it can only log in with a TLS client certificate (CN pgadmin)
+# from the address allowed in cluster.yaml (postgresql.pg_hba). The certificate is issued by
+# ansible/playbooks/db/postgres-admin-setup.yml and renewed by postgres-admin-renew.yml - see README "Postgres admin".
+# Removing this file keeps the role in PostgreSQL (reclaim policy retain).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: pgadmin
+  namespace: databases
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  cluster:
+    name: pg-main
+  name: pgadmin
+  login: true
+  superuser: true # check the field name against the installed CRD: kubectl explain databaserole.spec
+  databaseRoleReclaimPolicy: retain

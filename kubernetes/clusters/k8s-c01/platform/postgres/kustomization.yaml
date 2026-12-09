@@ -6,6 +6,7 @@ kind: Kustomization
 resources:
   - ../../../../platform/postgres
   - cluster.yaml
+  - admin.yaml # superuser pgadmin, certificate login only (playbooks/db/)
   # Apps (add both files of each app):
   # - app-app-01.yaml
   # - app-app-01-sealedsecret.yaml

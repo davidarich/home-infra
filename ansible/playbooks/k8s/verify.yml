@@ -9,7 +9,7 @@
 #   nodes, API server, etcd, workloads, pods, Argo CD Applications, LoadBalancer IPs, HTTPS endpoints (Argo CD,
 #   Argo Workflows, registry with the cluster CA), TLS certificates of Ingress hostnames (trusted, matching, days
 #   left), cert-manager certificates, SealedSecrets, trust bundles, volumes,
-#   PostgreSQL (CloudNativePG), Valkey, image builds (last run of each CronWorkflow).
+#   PostgreSQL (CloudNativePG, pgadmin certificate days left), Valkey, image builds (last run of each CronWorkflow).
 # Pods ended by a node shutdown ("terminated in response to imminent node shutdown") are leftovers, not failures:
 # they are counted in the pods check and can be removed with
 #   kubectl delete pods -A --field-selector=status.phase=Failed
@@ -311,6 +311,16 @@
           for b in bad: print("  " + b)
           sys.exit(1 if bad else 0)
           PY
+
+      # The admin role's client certificate (postgres-admin-setup.yml) lasts about 90 days and is renewed by hand
+      # (postgres-admin-renew.yml): fail when it expires in fewer days than tls_min_days.
+      - name: PostgreSQL admin certificate (pgadmin)
+        script: |
+          pem=$({{ kubectl }} -n databases get secret pgadmin-client -o jsonpath='{.data.tls\.crt}' 2>/dev/null | base64 -d)
+          [ -n "$pem" ] || { echo "no pgadmin client certificate (postgres-admin-setup.yml not run)"; exit 3; }
+          days=$(( ($(date -d "$(openssl x509 -noout -enddate <<<"$pem" | cut -d= -f2)" +%s) - $(date +%s)) / 86400 ))
+          echo "pgadmin certificate: $days days left"
+          [ "$days" -ge {{ tls_min_days }} ] || { echo "  renew it: playbooks/db/postgres-admin-renew.yml"; exit 1; }
 
       - name: Valkey
         script: |

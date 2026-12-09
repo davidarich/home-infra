@@ -56,6 +56,7 @@ home-infra/
 │   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup,
 │   │   │                         #   argocd-github-app-seal, postgres-seal-app, seal-app-secret, tls-seal-cert,
 │   │   │                         #   verify
+│   │   ├── db/                   # PostgreSQL admin certificate: postgres-admin-setup, postgres-admin-renew
 │   │   └── maintenance/          # grow-root-fs
 │   ├── roles/                    # Local roles
 │   └── backups/                  # etcd snapshots + PKI archives (git-ignored, contain private keys)
@@ -293,7 +294,7 @@ ansible-playbook playbooks/maintenance/grow-root-fs.yml -e target=<host> # any o
 | `192.168.1.201`–`.203` | `k8s-c01` | Cluster Node VMs              |
 | `192.168.1.204`        | —         | Cluster Node VM, free         |
 | `192.168.1.205`        | `k8s-c01` | Traefik ingress – Argo CD UI, Traefik dashboard (MetalLB pool `traefik`, fixed) |
-| `192.168.1.206`–`.208` | `k8s-c01` | MetalLB pool `primary` (auto-assigned to other LoadBalancer Services) |
+| `192.168.1.206`–`.208` | `k8s-c01` | MetalLB pool `primary` (auto-assigned to other LoadBalancer Services); `.206` is pinned to PostgreSQL (`pg-main-lb`) |
 | `192.168.1.209`        | `k8s-c01` | Container registry, Zot (MetalLB pool `registry`, fixed) |
 | `192.168.1.210`–`.249` | —         | Unused                        |
 
@@ -1021,6 +1022,7 @@ the namespace `databases` (`kubernetes/clusters/k8s-c01/platform/postgres/cluste
 | Failover | Automatic: if the primary fails the replica is promoted and `pg-main-rw` follows it; the old primary rejoins as a replica. Replication is asynchronous: a failover can lose the last committed transactions |
 | Storage | 20Gi `local-path` volume per instance, tied to its worker. Not enforced (actual disk use counts) and can't grow in place – see the comments in `cluster.yaml` |
 | Resources | 512Mi requested / 1Gi limit per instance, `shared_buffers 256MB`, `max_connections 200` (all apps together) |
+| LAN access | `192.168.1.206:5432` (Service `pg-main-lb`, LoadBalancer, always the primary). Client: `psql "postgresql://<role>:<password>@192.168.1.206:5432/<db>?sslmode=require"` (self-signed cert, so `require`; password from Secret `pg-<app>` or the jumpbox credentials file) |
 | Admin | No superuser over the network (`enableSuperuserAccess: false`). On the jumpbox: `kubectl cnpg psql pg-main -n databases` |
 | Backups | **None yet.** The replica covers losing one node, not deleted data or losing both volumes. Planned: Barman Cloud plugin to S3 storage outside the cluster, added without recreating `pg-main` |
 
@@ -1055,6 +1057,30 @@ App names land in this public repo (file names, role and database names, the tar
 annotations): use neutral names (`app01`) for private apps. Removing an app's files keeps its role and data
 (reclaim policy `retain`) – drop them by hand with `kubectl cnpg psql`. To change a password: delete the password file
 and re-run the playbook with `-e reseal=true`.
+
+**Postgres admin:** superuser role `pgadmin` for work from a client on the LAN (`192.168.1.66` only). No password: it
+logs in with a TLS client certificate (CN `pgadmin`, signed by the cluster's client CA), and `pg_hba` in `cluster.yaml`
+rejects the role from every other address – including pods. `pg-main-lb` has `externalTrafficPolicy: Local` so
+PostgreSQL sees the client's real address. To use another address, change it in `cluster.yaml` (`postgresql.pg_hba`).
+
+1. Push `admin.yaml` and `cluster.yaml` and wait for Argo CD to sync (check the superuser field of `admin.yaml` against
+   `kubectl explain databaserole.spec` first).
+2. Jumpbox, from `ansible/`: `ansible-playbook playbooks/db/postgres-admin-setup.yml -e client_ip=192.168.1.66` –
+   checks the role, `pg_hba` and the Service, issues the certificate and writes `pgadmin.crt`, `pgadmin.key`, `ca.crt`
+   and `connect.txt` to `ansible/inventory/credentials/postgres-k8s-c01/pgadmin/` (git-ignored; the key never goes into
+   git).
+3. Copy the three files to the client (the playbook prints the `scp` command), `chmod 600 pgadmin.key`, then:
+
+   ```sh
+   psql "host=192.168.1.206 dbname=postgres user=pgadmin sslmode=verify-ca sslcert=pgadmin.crt sslkey=pgadmin.key sslrootcert=ca.crt"
+   ```
+
+   `verify-ca`, not `verify-full`: the server certificate has no IP address in its names.
+
+The certificate lasts about 90 days and isn't renewed automatically: `verify.yml` warns under 14 days. Renew on the
+jumpbox with `ansible-playbook playbooks/db/postgres-admin-renew.yml` (does nothing with more than 30 days left unless
+`-e force=true`; keeps the old files as `*.old`), then copy the files to the client again. If the cluster's client CA is
+ever replaced, the old certificate stops working: renew with `-e force=true`.
 
 **Node maintenance:** draining a worker is blocked while a PostgreSQL instance runs there. Before a drain (e.g.
 `upgrade.yml`), uncomment `nodeMaintenanceWindow` (`inProgress: true`, `reusePVC: true`) in `cluster.yaml`, push, and

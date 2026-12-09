@@ -1,0 +1,81 @@
+---
+# Renew the TLS client certificate of the PostgreSQL admin role pgadmin (it lasts about 90 days; the certificate is
+# not renewed automatically). Run on the jumpbox, from ansible/:
+#   ansible-playbook playbooks/db/postgres-admin-renew.yml
+#   ansible-playbook playbooks/db/postgres-admin-renew.yml -e client_ip=192.168.1.66   # only changes the printed hints
+#   ansible-playbook playbooks/db/postgres-admin-renew.yml -e force=true               # even with plenty of time left
+#
+# 1. Reads the expiry of the current certificate; does nothing with more than renew_days (30) left, unless force.
+#    Also use it after the cluster's client CA was replaced (the old certificate then stops working): -e force=true.
+# 2. Keeps the current files as *.old, deletes Secret pgadmin-client and issues a new certificate from the client CA
+#    now in use, and writes the files to ansible/inventory/credentials/postgres-<cluster>/pgadmin/.
+# 3. Checks that the new certificate is for pgadmin and verifies against the CA, and prints the new expiry and how to
+#    copy the files to the client. The role and the pg_hba rules are not touched. Setup first:
+#    postgres-admin-setup.yml.
+
+- name: Renew the PostgreSQL admin role certificate
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    pg_cluster: pg-main
+    pg_namespace: databases
+    pg_lb_service: pg-main-lb
+    cert_secret: pgadmin-client
+    client_ip: 192.168.1.66
+    renew_days: 30
+    force: false
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    cert_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster ~ '/pgadmin' }}"
+    cert_files: [pgadmin.crt, pgadmin.key, ca.crt]
+    kubectl: kubectl
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check that the certificate was set up
+      ansible.builtin.stat:
+        path: "{{ cert_dir }}/pgadmin.crt"
+      register: pgrenew_existing
+      failed_when: not pgrenew_existing.stat.exists
+
+    - name: Check whether the certificate expires within {{ renew_days }} days
+      ansible.builtin.command: openssl x509 -noout -checkend {{ renew_days | int * 86400 }} -in pgadmin.crt
+      args:
+        chdir: "{{ cert_dir }}"
+      register: pgrenew_checkend
+      changed_when: false
+      failed_when: false
+
+    - name: Read the current expiry date
+      ansible.builtin.command: openssl x509 -noout -enddate -in pgadmin.crt
+      args:
+        chdir: "{{ cert_dir }}"
+      register: pgrenew_enddate
+      changed_when: false
+
+    - name: Nothing to do yet
+      ansible.builtin.debug:
+        msg: "{{ pgrenew_enddate.stdout | regex_replace('^notAfter=', 'Valid until ') }}: more than {{ renew_days }} days left (use -e force=true to renew anyway)."
+      when: pgrenew_checkend.rc == 0 and not force | bool
+
+    - name: Renew
+      when: pgrenew_checkend.rc != 0 or force | bool
+      block:
+        - name: Check that pg-main is healthy
+          ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get cluster {{ pg_cluster }} -o jsonpath={.status.phase}"
+          register: pgrenew_phase
+          changed_when: false
+          failed_when: pgrenew_phase.stdout != 'Cluster in healthy state'
+
+        - name: Read the LoadBalancer address
+          ansible.builtin.command: >-
+            {{ kubectl }} -n {{ pg_namespace }} get svc {{ pg_lb_service }} -o jsonpath={.status.loadBalancer.ingress[0].ip}
+          register: pgrenew_lb_ip
+          changed_when: false
+          failed_when: pgrenew_lb_ip.stdout == ''
+
+        - name: Issue the new certificate
+          ansible.builtin.include_tasks: tasks/pgadmin-cert.yml
+          vars:
+            pg_lb_ip: "{{ pgrenew_lb_ip.stdout }}"

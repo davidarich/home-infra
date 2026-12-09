@@ -61,6 +61,30 @@ spec:
       shared_buffers: 256MB # ~25% of the memory limit
       effective_cache_size: 768MB
       max_connections: "200" # for all apps together; use a Pooler (PgBouncer) if apps need more
+    # Admin role pgadmin (admin.yaml): TLS client certificate only, and only from this one address (README "Postgres
+    # admin"). Keep the allowed address in step with the one given to the playbooks/db/ playbooks. CloudNativePG puts
+    # these rules before its default ones; the second line rejects every other source (incl. pods) for this role.
+    pg_hba:
+      - hostssl all pgadmin 192.168.1.66/32 cert
+      - host    all pgadmin 0.0.0.0/0       reject
+
+  # LAN access: Service pg-main-lb, LoadBalancer 192.168.1.206:5432 (MetalLB pool "primary"; the address is pinned with
+  # the annotation so clients can rely on it). Always the primary, follows failover. Apps in the cluster keep using
+  # pg-main-rw. Only roles with a password can log in (no superuser over the network).
+  managed:
+    services:
+      additional:
+        - selectorType: rw
+          serviceTemplate:
+            metadata:
+              name: pg-main-lb
+              annotations:
+                metallb.universe.tf/loadBalancerIPs: 192.168.1.206
+            spec:
+              type: LoadBalancer
+              # Keep the client's real source IP (otherwise kube-proxy replaces it with a node IP), which the pg_hba
+              # rules for pgadmin below depend on.
+              externalTrafficPolicy: Local
 
   affinity:
     enablePodAntiAffinity: true
