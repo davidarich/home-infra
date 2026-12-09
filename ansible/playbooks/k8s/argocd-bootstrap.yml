@@ -374,6 +374,11 @@
       register: bootstrap_argocd_host
       changed_when: false
 
+    - name: Read the Argo Workflows hostname
+      ansible.builtin.command: "{{ kubectl }} -n argo-workflows get ingress argo-workflows-server -o jsonpath={.spec.rules[0].host}"
+      register: bootstrap_workflows_host
+      changed_when: false
+
     - name: Summary
       ansible.builtin.debug:
         msg:
@@ -383,6 +388,6 @@
           - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
           - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
           - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
-          - "Argo Workflows:    https://{{ bootstrap_traefik_ip.stdout }}/workflows/   (log in with 'Bearer <token>')"
+          - "Argo Workflows:    https://{{ bootstrap_workflows_host.stdout }}   (log in with 'Bearer <token>')"
           - "  token: kubectl -n argo-workflows get secret workflows-admin-token -o jsonpath='{.data.token}' | base64 -d"
           - "Cluster identity backup (sealing key + CA, keep an off-host copy!): {{ identity_dir }}"

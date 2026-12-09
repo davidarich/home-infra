@@ -36,9 +36,6 @@ server:
   authModes:
     - client
   secure: false # plain HTTP inside the cluster; TLS is terminated by Traefik
-  # The UI is served under a path behind Traefik. baseHref only changes the links in the page - the proxy must
-  # strip the prefix (the cluster overlay's Ingress does). Keep the trailing slash.
-  baseHref: /workflows/
   resources:
     requests:
       cpu: 50m

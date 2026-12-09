@@ -1,33 +1,7 @@
-# Argo Workflows UI/API via Traefik: https://<traefik-ip>/workflows/ (HTTPS only; Traefik redirects HTTP).
-# Argo Server serves at / with baseHref /workflows/, so Traefik strips the prefix before forwarding.
----
-# SkipDryRunOnMissingResource: on a fresh cluster this may sync before Traefik's CRDs exist.
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: strip-workflows-prefix
-  namespace: argo-workflows
-  annotations:
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  stripPrefix:
-    prefixes:
-      - /workflows
----
-# /workflows (no trailing slash) -> /workflows/, so the UI's relative links resolve.
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: workflows-trailing-slash
-  namespace: argo-workflows
-  annotations:
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  redirectRegex:
-    regex: ^(https?://[^/]+)/workflows$
-    replacement: ${1}/workflows/
-    permanent: false
----
+# Argo Workflows UI/API via Traefik: https://argoworkflows.home.daveri.ch (HTTPS only; Traefik redirects HTTP).
+# DNS: *.home.daveri.ch -> 192.168.1.205 (Traefik). Certificate: the wildcard *.home.daveri.ch is Traefik's default
+# (platform/traefik, README "Public hostnames and certificates"), so tls lists the host without a secretName.
+# A plain Ingress (not a Traefik IngressRoute), so this app doesn't depend on Traefik's CRDs.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -36,15 +10,16 @@ metadata:
   annotations:
     traefik.ingress.kubernetes.io/router.entrypoints: websecure
     traefik.ingress.kubernetes.io/router.tls: "true"
-    # <namespace>-<name>@kubernetescrd, applied in order
-    traefik.ingress.kubernetes.io/router.middlewares: >-
-      argo-workflows-workflows-trailing-slash@kubernetescrd,argo-workflows-strip-workflows-prefix@kubernetescrd
 spec:
   ingressClassName: traefik
+  tls:
+    - hosts:
+        - argoworkflows.home.daveri.ch
   rules:
-    - http:
+    - host: argoworkflows.home.daveri.ch
+      http:
         paths:
-          - path: /workflows
+          - path: /
             pathType: Prefix
             backend:
               service:

@@ -293,7 +293,7 @@ ansible-playbook playbooks/maintenance/grow-root-fs.yml -e target=<host> # any o
 | `192.168.1.200`        | `k8s-c01` | Kubernetes API VIP (kube-vip) |
 | `192.168.1.201`–`.203` | `k8s-c01` | Cluster Node VMs              |
 | `192.168.1.204`        | —         | Cluster Node VM, free         |
-| `192.168.1.205`        | `k8s-c01` | Traefik ingress – Argo CD UI, Traefik dashboard (MetalLB pool `traefik`, fixed) |
+| `192.168.1.205`        | `k8s-c01` | Traefik ingress – Argo CD and Argo Workflows UIs, Traefik dashboard (MetalLB pool `traefik`, fixed) |
 | `192.168.1.206`–`.208` | `k8s-c01` | MetalLB pool `primary` (auto-assigned to other LoadBalancer Services); `.206` is pinned to PostgreSQL (`pg-main-lb`) |
 | `192.168.1.209`        | `k8s-c01` | Container registry, Zot (MetalLB pool `registry`, fixed) |
 | `192.168.1.210`–`.249` | —         | Unused                        |
@@ -587,7 +587,7 @@ changes to chart-based features are patches on the rendered resources (see `clus
 | trust-manager | Helm chart v0.26.0 | Bundle `cluster-ca`: the CA certificate as ConfigMap `cluster-ca` (key `ca.crt`) in every namespace labelled `home-infra/cluster-ca: "true"` |
 | Sealed Secrets | Helm chart 2.22.0 / controller v0.41.2 | Encrypted secrets in git – see [Secrets in git](#secrets-in-git-sealed-secrets) |
 | Zot | Helm chart 0.1.136 / Zot v2.1.23 | Container registry at `https://192.168.1.209` – see [Container registry](#container-registry-zot) |
-| Argo Workflows | Helm chart 2.0.20 / Argo Workflows v4.1.7 | `https://192.168.1.205/workflows/` – see [Argo Workflows](#argo-workflows) |
+| Argo Workflows | Helm chart 2.0.20 / Argo Workflows v4.1.7 | `https://argoworkflows.home.daveri.ch` – see [Argo Workflows](#argo-workflows) |
 | image-builds | ClusterWorkflowTemplate `image-build`, BuildKit v0.35.1 (rootless) | Builds images from GitHub repos and pushes them to Zot – see [In-cluster image builds](#in-cluster-image-builds) |
 | private-apps-access | Argo CD projects + GitHub App repository credentials | Deploys from the private repo `home-infra-private` – see [Private applications](#private-applications) |
 | public-apps-access | Argo CD project `apps` | Limits for public apps declared here – see [Applications](#applications) |
@@ -678,7 +678,7 @@ Pull before committing on either machine (`git pull --rebase`), since you commit
 | Argo CD UI | `https://argocd.home.daveri.ch` | `admin` / initial password below |
 | Argo CD CLI | `argocd login argocd.home.daveri.ch --grpc-web` | same |
 | Traefik dashboard | `https://192.168.1.205/traefik-dashboard` | `admin` / password in `ansible/inventory/credentials/traefik-dashboard-k8s-c01.txt` (jumpbox) |
-| Argo Workflows UI | `https://192.168.1.205/workflows/` | `Bearer <token>` – see [Argo Workflows](#argo-workflows) |
+| Argo Workflows UI | `https://argoworkflows.home.daveri.ch` | `Bearer <token>` – see [Argo Workflows](#argo-workflows) |
 
 Argo CD's initial admin password: `kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d`.
 Change it (`argocd account update-password`), then delete that Secret.
@@ -843,7 +843,7 @@ containers:
 
 | | |
 |---|---|
-| UI / API | `https://192.168.1.205/workflows/` (Traefik; Argo Server in namespace `argo-workflows`) |
+| UI / API | `https://argoworkflows.home.daveri.ch` (Traefik; Argo Server in namespace `argo-workflows`) |
 | Login | `client` mode: a Kubernetes token, from the ServiceAccount `workflows-admin` |
 | Workflows run in | namespace `workflows`, as ServiceAccount `argo-workflow` (default for every workflow) |
 | Cleanup | Pods of successful steps are deleted when done; workflows are deleted 7 days after success, 14 after failure |
@@ -966,7 +966,7 @@ argo -n workflows get @latest                                            # outpu
 argo -n workflows logs @latest                                           # build log (while the pods exist)
 ```
 
-Or in the UI (`https://192.168.1.205/workflows/`): **Cron Workflows → build-<image> → Submit**. One-off builds without
+Or in the UI (`https://argoworkflows.home.daveri.ch`): **Cron Workflows → build-<image> → Submit**. One-off builds without
 a CronWorkflow: `argo submit -n workflows --from clusterworkflowtemplate/image-build -p repo=<owner>/<repo> -p image=<name>`.
 
 Pods of successful builds are deleted right away (podGC), so their logs are gone afterwards; failed ones stay for

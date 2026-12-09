@@ -188,7 +188,8 @@
           if [ -n "$traefik" ]; then
             argocd=$({{ kubectl }} -n argocd get ingress argocd-server -o jsonpath='{.spec.rules[0].host}')
             check "Argo CD UI" "https://$argocd/" 200 --resolve "$argocd:443:$traefik"   # wildcard certificate, verified
-            check "Argo Workflows UI" "https://$traefik/workflows/" 200 -k
+            workflows=$({{ kubectl }} -n argo-workflows get ingress argo-workflows-server -o jsonpath='{.spec.rules[0].host}')
+            check "Argo Workflows UI" "https://$workflows/" 200 --resolve "$workflows:443:$traefik"
           else
             echo "  no Traefik LoadBalancer IP"; rc=1
           fi
