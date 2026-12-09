@@ -190,6 +190,8 @@
             check "Argo CD UI" "https://$argocd/" 200 --resolve "$argocd:443:$traefik"   # wildcard certificate, verified
             workflows=$({{ kubectl }} -n argo-workflows get ingress argo-workflows-server -o jsonpath='{.spec.rules[0].host}')
             check "Argo Workflows UI" "https://$workflows/" 200 --resolve "$workflows:443:$traefik"
+            dashboard=$({{ kubectl }} -n traefik get ingressroute traefik-dashboard -o jsonpath='{.spec.routes[0].match}' | cut -d'`' -f2)
+            check "Traefik dashboard (asks for a password)" "https://$dashboard/dashboard/" 401 --resolve "$dashboard:443:$traefik"
           else
             echo "  no Traefik LoadBalancer IP"; rc=1
           fi

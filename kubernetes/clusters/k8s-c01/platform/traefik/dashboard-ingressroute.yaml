@@ -1,5 +1,6 @@
-# Traefik dashboard at https://<traefik-ip>/traefik-dashboard, HTTPS only, behind basic auth.
-# api.basePath (/traefik-dashboard) is set in kubernetes/platform/traefik/values.yaml.
+# Traefik dashboard at https://traefik.home.daveri.ch/dashboard/ (API at /api; / redirects to the dashboard), HTTPS only,
+# behind basic auth. DNS and certificate: the *.home.daveri.ch wildcards (README "Public hostnames and certificates").
+# An IngressRoute, not a plain Ingress, because the backend is Traefik's own api@internal.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -10,12 +11,11 @@ spec:
   entryPoints:
     - websecure
   routes:
-    - match: PathPrefix(`/traefik-dashboard`)
+    - match: Host(`traefik.home.daveri.ch`)
       kind: Rule
       middlewares:
-        - name: traefik-dashboard-redirect
         - name: traefik-dashboard-auth
       services:
         - name: api@internal
           kind: TraefikService
-  tls: {} # Traefik's default (self-signed) certificate
+  tls: {} # Traefik's default certificate (the wildcard, default-tls.yaml)

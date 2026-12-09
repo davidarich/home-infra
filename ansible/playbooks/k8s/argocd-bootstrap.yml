@@ -379,6 +379,11 @@
       register: bootstrap_workflows_host
       changed_when: false
 
+    - name: Read the Traefik dashboard route
+      ansible.builtin.command: "{{ kubectl }} -n traefik get ingressroute traefik-dashboard -o jsonpath={.spec.routes[0].match}"
+      register: bootstrap_dashboard_route
+      changed_when: false
+
     - name: Summary
       ansible.builtin.debug:
         msg:
@@ -386,7 +391,7 @@
           - "  user admin, initial password: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d"
           - "  CLI login:       argocd login {{ bootstrap_argocd_host.stdout }} --grpc-web --username admin"
           - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
-          - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
+          - "Traefik dashboard: https://{{ bootstrap_dashboard_route.stdout.split('`')[1] }}/dashboard/"
           - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
           - "Argo Workflows:    https://{{ bootstrap_workflows_host.stdout }}   (log in with 'Bearer <token>')"
           - "  token: kubectl -n argo-workflows get secret workflows-admin-token -o jsonpath='{.data.token}' | base64 -d"

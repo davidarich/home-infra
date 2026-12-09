@@ -1,4 +1,4 @@
-# Middlewares for the Traefik dashboard at https://<traefik-ip>/traefik-dashboard.
+# Middleware for the Traefik dashboard at https://traefik.home.daveri.ch.
 # SkipDryRunOnMissingResource: on a fresh cluster these are synced together with Traefik's CRDs.
 ---
 # Basic auth. The referenced Secret (key "users", htpasswd/bcrypt) is NOT in git: it is created by
@@ -13,16 +13,3 @@ spec:
   basicAuth:
     secret: traefik-dashboard-auth
     realm: traefik-dashboard
----
-# /traefik-dashboard and /traefik-dashboard/ -> /traefik-dashboard/dashboard/ (where Traefik serves the UI).
-apiVersion: traefik.io/v1alpha1
-kind: Middleware
-metadata:
-  name: traefik-dashboard-redirect
-  annotations:
-    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
-spec:
-  redirectRegex:
-    regex: ^(https?://[^/]+)/traefik-dashboard/?$
-    replacement: ${1}/traefik-dashboard/dashboard/
-    permanent: false
