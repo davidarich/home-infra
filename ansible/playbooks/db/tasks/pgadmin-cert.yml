@@ -34,17 +34,25 @@
   changed_when: false
   no_log: true
 
+- name: Read the cluster's CA Secret (the CA the server trusts for client certificates)
+  ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get secret {{ pg_cluster }}-ca -o json"
+  register: pgcert_ca
+  changed_when: false
+  no_log: true
+
+# The plugin's Secret holds only tls.crt and tls.key; the CA comes from pg-main-ca.
 - name: Write the certificate, key and CA to the jumpbox
   ansible.builtin.copy:
     dest: "{{ cert_dir }}/{{ item.file }}"
-    content: "{{ (pgcert_secret.stdout | from_json).data[item.key] | b64decode }}"
+    content: "{{ item.content | b64decode }}"
     mode: "{{ item.mode }}"
   loop:
-    - { file: pgadmin.crt, key: tls.crt, mode: "0644" }
-    - { file: pgadmin.key, key: tls.key, mode: "0600" }
-    - { file: ca.crt, key: ca.crt, mode: "0644" }
+    - { file: pgadmin.crt, content: "{{ (pgcert_secret.stdout | from_json).data['tls.crt'] }}", mode: "0644" }
+    - { file: pgadmin.key, content: "{{ (pgcert_secret.stdout | from_json).data['tls.key'] }}", mode: "0600" }
+    - { file: ca.crt, content: "{{ (pgcert_ca.stdout | from_json).data['ca.crt'] }}", mode: "0644" }
   loop_control:
     label: "{{ item.file }}"
+  no_log: true
 
 - name: Check that the certificate is for pgadmin and signed by the CA the server trusts
   ansible.builtin.shell: |
