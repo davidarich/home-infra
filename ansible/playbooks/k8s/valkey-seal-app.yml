@@ -1,0 +1,225 @@
+---
+# Give an app its own ACL user in the shared Valkey instance, with a sealed password.
+# Run on the jumpbox, from ansible/, after the sealed-secrets and valkey Applications are up:
+#   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app
+#   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 \
+#     -e secret=app02-secrets -e password_key=REDIS_PASSWORD -e key_patterns='jobs:*,cache:*'
+#   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app -e reseal=true
+#
+# app           - the Valkey user name: lowercase letters, digits and single hyphens. It lands in this PUBLIC repo, so
+#                 use a neutral name (e.g. app01) for private apps.
+# app_namespace - the namespace the app runs in.
+# overlay       - optional: the app's cluster overlay in this repo, kubernetes/clusters/<cluster>/apps/<overlay>/. The
+#                 app's SealedSecret is written there. Leave it out for an app declared in another repo: the file then
+#                 goes to ansible/inventory/artifacts/ (git-ignored) for you to copy into that repo.
+# secret        - optional: name of the app's Secret. Default: valkey-<app>.
+# password_key  - optional: key of the password in the app's Secret. Default: password. The user name is in key username.
+# key_patterns  - optional, comma-separated: the keys the user may access. Default: <app>:*. Give them when the app's
+#                 key names are fixed and don't start with the user name.
+#
+# 1. Reads or generates the password: ansible/inventory/credentials/valkey-<cluster>/<app>-password.txt (git-ignored,
+#    mode 0600). To change it: edit or delete the file and re-run with -e reseal=true.
+# 2. Seals it twice (a SealedSecret only decrypts in the namespace it was sealed for):
+#      - Secret valkey-user-<app> (namespace valkey, key <app>), read by the operator, into
+#        kubernetes/clusters/<cluster>/platform/valkey/user-<app>-sealedsecret.yaml
+#      - Secret <secret> (namespace <app_namespace>), read by the app
+#    Each is sealed only when its file is missing, the password was just generated, or with -e reseal=true. After
+#    changing app_namespace, secret or password_key, re-run with -e reseal=true.
+# 3. Does NOT edit valkeycluster.yaml or any kustomization.yaml, and does NOT commit: it prints what to add.
+
+- name: Seal Valkey credentials for an app
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    valkey_namespace: valkey
+    valkey_endpoint: "valkey-shared.{{ valkey_namespace }}.svc.cluster.local:6379"
+    reseal: false
+    overlay: ""
+    secret: "valkey-{{ app }}"
+    password_key: password
+    key_patterns: "{{ app }}:*"
+    key_pattern_list: "{{ key_patterns.split(',') | map('trim') | reject('equalto', '') | list }}"
+    permissions: "~{{ key_pattern_list | join(' ~') }} &{{ key_pattern_list | join(' &') }} +@all -@admin -@dangerous"
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    valkey_dir: "{{ playbook_dir ~ '/../../inventory/credentials/valkey-' ~ cluster }}"
+    password_file: "{{ valkey_dir }}/{{ app }}-password.txt"
+    platform_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/platform/valkey"
+    overlay_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/apps/{{ overlay }}"
+    user_secret: "valkey-user-{{ app }}"
+    user_file: "{{ platform_dir }}/user-{{ app }}-sealedsecret.yaml"
+    app_file: >-
+      {{ overlay_dir ~ '/' ~ secret ~ '-sealedsecret.yaml' if overlay
+         else artifacts_dir ~ '/' ~ app_namespace ~ '-' ~ secret ~ '-sealedsecret.yaml' }}
+    kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
+    kubeseal_argv:
+      - "{{ kubeseal }}"
+      - --controller-namespace
+      - sealed-secrets
+      - --controller-name
+      - sealed-secrets-controller
+      - --format
+      - yaml
+    seal_annotations:
+      metadata:
+        annotations:
+          argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Check the inputs
+      ansible.builtin.assert:
+        that:
+          - app is defined
+          - app | length <= 40
+          - app is match('^[a-z][a-z0-9]*(-[a-z0-9]+)*$')
+          - app != 'default'
+          - app_namespace is defined
+          - app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+          - app_namespace != valkey_namespace
+          - overlay == '' or overlay is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+          - secret is match('^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$')
+          - password_key is match('^[-._a-zA-Z0-9]+$')
+          - password_key != 'username'
+          - key_pattern_list | length > 0
+          - key_pattern_list | select('match', '^[A-Za-z0-9_.:*-]+$') | list | length == key_pattern_list | length
+        fail_msg: >-
+          Usage: -e app=<user> -e app_namespace=<namespace> [-e overlay=<folder>] [-e secret=<name>]
+          [-e password_key=<key>] [-e key_patterns=<a:*,b:*>]. app: lowercase letters, digits and hyphens, starting
+          with a letter, max 40 characters, not "default". app_namespace: a valid namespace name other than
+          {{ valkey_namespace }}. password_key can't be "username". key_patterns: letters, digits and _ . : * -
+
+    - name: Check that kubeseal is installed (run argocd-bootstrap.yml first)
+      ansible.builtin.stat:
+        path: "{{ kubeseal }}"
+      register: vkseal_kubeseal
+      failed_when: not vkseal_kubeseal.stat.exists
+
+    - name: Check that the app's cluster overlay exists
+      ansible.builtin.stat:
+        path: "{{ overlay_dir }}"
+      register: vkseal_overlay
+      failed_when: not vkseal_overlay.stat.isdir | default(false)
+      when: overlay | length > 0
+
+    - name: Create the credentials directory
+      ansible.builtin.file:
+        path: "{{ valkey_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Check which files exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ password_file }}"
+        - "{{ user_file }}"
+        - "{{ app_file }}"
+      register: vkseal_files
+
+    - name: Read or generate the password
+      ansible.builtin.set_fact:
+        vkseal_password: "{{ lookup('ansible.builtin.password', password_file ~ ' length=32 chars=ascii_letters,digits') }}"
+      no_log: true
+
+    - name: Restrict permissions of the password file
+      ansible.builtin.file:
+        path: "{{ password_file }}"
+        mode: "0600"
+
+    - name: Seal the password for Valkey
+      ansible.builtin.command:
+        argv: "{{ kubeseal_argv }}"
+        stdin: "{{ vkseal_secret | to_json }}"
+      vars:
+        vkseal_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "{{ user_secret }}"
+            namespace: "{{ valkey_namespace }}"
+          type: Opaque
+          stringData: "{{ {app: vkseal_password} }}"
+      register: vkseal_user
+      when: >-
+        reseal | bool or not vkseal_files.results[0].stat.exists or not vkseal_files.results[1].stat.exists
+      no_log: true
+
+    - name: Seal the password for the app
+      ansible.builtin.command:
+        argv: "{{ kubeseal_argv }}"
+        stdin: "{{ vkseal_secret | to_json }}"
+      vars:
+        vkseal_secret:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: "{{ secret }}"
+            namespace: "{{ app_namespace }}"
+          type: Opaque
+          stringData: "{{ {'username': app, password_key: vkseal_password} }}"
+      register: vkseal_app
+      when: >-
+        reseal | bool or not vkseal_files.results[0].stat.exists or not vkseal_files.results[2].stat.exists
+      no_log: true
+
+    - name: Write the SealedSecret for Valkey into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ user_file }}"
+        content: |
+          # Encrypted password of Valkey user "{{ app }}" (Secret {{ user_secret }}, namespace {{ valkey_namespace }}).
+          # Generated by ansible/playbooks/k8s/valkey-seal-app.yml - only the cluster's Sealed Secrets controller can
+          # decrypt it. The plain password stays on the jumpbox: ansible/inventory/credentials/valkey-{{ cluster }}/{{ app }}-password.txt
+          # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
+          {{ vkseal_user.stdout | from_yaml | combine(seal_annotations, recursive=true) | to_nice_yaml(indent=2) }}
+        mode: "0644"
+      when: vkseal_user is changed
+
+    - name: Write the SealedSecret for the app
+      ansible.builtin.copy:
+        dest: "{{ app_file }}"
+        content: |
+          # Encrypted Valkey credentials of user "{{ app }}" (Secret {{ secret }}, namespace {{ app_namespace }}),
+          # keys: username, {{ password_key }}.
+          # Generated by home-infra's ansible/playbooks/k8s/valkey-seal-app.yml - only the cluster's Sealed Secrets
+          # controller can decrypt it.
+          # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
+          {{ vkseal_app.stdout | from_yaml | combine(seal_annotations, recursive=true) | to_nice_yaml(indent=2) }}
+        mode: "0644"
+      when: vkseal_app is changed
+
+    - name: Next steps
+      ansible.builtin.debug:
+        msg: "{{ vkseal_message.split('\n') }}"
+      vars:
+        vkseal_message: |-
+          {% if vkseal_user is changed or vkseal_app is changed %}
+          Written:
+          {% if vkseal_user is changed %}
+            {{ user_file | relpath(repo_root) }}
+          {% endif %}
+          {% if vkseal_app is changed %}
+            {{ app_file | relpath(repo_root) }}
+          {% endif %}
+          {% else %}
+          Nothing sealed: both files exist (use -e reseal=true to re-seal).
+          {% endif %}
+
+          1. platform/valkey/kustomization.yaml: add under resources (if not listed yet)
+            - user-{{ app }}-sealedsecret.yaml
+          2. platform/valkey/valkeycluster.yaml: add under spec.acl.users (if not listed yet)
+            - name: {{ app }}
+              password:
+                type: Secret
+                secret:
+                  name: {{ user_secret }}
+              permissions: "{{ permissions }}"
+          {% if overlay %}
+          3. apps/{{ overlay }}/kustomization.yaml: add under resources (if not listed yet)
+            - {{ secret }}-sealedsecret.yaml
+          {% else %}
+          3. Copy {{ app_file | relpath(repo_root) }} into the app's repo and add it to its kustomization.yaml.
+          {% endif %}
+          4. Commit and push. The app connects to {{ valkey_endpoint }} (cluster mode) as user {{ app }}.

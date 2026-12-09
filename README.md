@@ -992,22 +992,25 @@ The operator is pre-1.0 (API `valkey.io/v1alpha1`, "not ready for production use
 
 **Adding an app** (one ACL user per app, limited to its own key prefix):
 
-1. Generate a password and seal it twice on the jumpbox – once for Valkey (namespace `valkey`), once for the app
-   (its own namespace; a SealedSecret only decrypts in the namespace it was sealed for). The key in the `valkey`
-   copy must be the user name:
+1. On the jumpbox, from `ansible/` (private apps: use a neutral user name – it lands in this public repo):
 
    ```sh
-   U=app-01; NS=my-app; P=$(openssl rand -base64 32 | tr -d '/+=')
-   kubectl create secret generic valkey-user-$U -n valkey --from-literal=$U="$P" --dry-run=client -o yaml \
-     | kubeseal --format yaml > kubernetes/clusters/k8s-c01/platform/valkey/user-$U-sealedsecret.yaml
-   kubectl create secret generic valkey -n $NS --from-literal=username=$U --from-literal=password="$P" \
-     --dry-run=client -o yaml | kubeseal --format yaml > <the app's overlay>/valkey-sealedsecret.yaml
+   # app in this repo: its Secret goes into the cluster overlay apps/my-app/
+   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app
+   # app in another repo, with its own Secret name, password key and key names
+   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 \
+     -e secret=app02-secrets -e password_key=REDIS_PASSWORD -e key_patterns='jobs:*,cache:*'
    ```
 
-2. Add `user-<user>-sealedsecret.yaml` to `kubernetes/clusters/k8s-c01/platform/valkey/kustomization.yaml` and the
-   user to `spec.acl.users` in `valkeycluster.yaml` (example there; `~<user>:*` limits it to keys starting with
-   `<user>:`). Private apps: use a neutral user name – the list is in this public repo.
-3. Point the app at the endpoint with that user, and prefix all its keys with `<user>:`.
+   It generates a password (kept in `ansible/inventory/credentials/valkey-k8s-c01/<user>-password.txt`) and seals it
+   twice, because a SealedSecret only decrypts in the namespace it was sealed for:
+   - `platform/valkey/user-<user>-sealedsecret.yaml`: Secret `valkey-user-<user>` in `valkey`, key = user name;
+   - the app's Secret (default `valkey-<user>`; keys `username`, `password`): in the overlay, or without `overlay=`
+     in `ansible/inventory/artifacts/`, to copy into the other repo.
+2. Do what it prints: add the files to their `kustomization.yaml`, add the user to `spec.acl.users` in
+   `valkeycluster.yaml`, commit, push.
+3. Point the app at the endpoint with that user. By default it may only use keys starting with `<user>:`; give
+   `key_patterns` if the app's key names are fixed.
 
 ## PostgreSQL
 
