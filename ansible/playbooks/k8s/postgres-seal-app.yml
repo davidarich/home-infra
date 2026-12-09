@@ -1,24 +1,40 @@
 ---
-# Give an app its own role and database in the shared PostgreSQL cluster pg-main, with sealed credentials.
+# Give an app its own role and schema in the shared PostgreSQL cluster pg-main, with sealed credentials. The schema is
+# in the app's own database (default) or in a database shared with other apps.
 # Run on the jumpbox, from ansible/, after the postgres and reflector Applications are up:
 #   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app
+#   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app02 -e app_namespace=ns2 -e database=shared01
+#   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app03 -e app_namespace=ns3 -e database=shared01 -e reads=app02
 #   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app -e reseal=true
 #
-# app            - role and database name: lowercase letters and digits, starting with a letter. The files land in
+# app            - role and schema name: lowercase letters, digits and single underscores, starting with a letter
+#                  (job_hunter_web). Kubernetes names (Secret, files, resources) use hyphens instead (pg-job-hunter-web). The files land in
 #                  this PUBLIC repo, so use a neutral name (e.g. app01) for private apps.
 # app_namespace  - the namespace the app runs in; Reflector mirrors the credentials Secret there.
+# database       - optional. Default: the app's name (its own database). Give the name of a database that other apps
+#                  already use to share it (the schemas stay separate; PostgreSQL can only query across schemas of one
+#                  database).
+# reads, writes  - optional, comma-separated app names (schemas) of the SAME database that this app may read, or read
+#                  and write, e.g. -e reads=app02,app04. Implemented with group roles <app>_ro and <app>_rw; the
+#                  privileges of those groups are granted by playbooks/k8s/postgres-schema-grants.yml. A schema outside
+#                  the app's own is reached with a qualified name (app02.items); the connection's search_path lists
+#                  the app's own schema first, then these.
 #
 # 1. Reads or generates the password: ansible/inventory/credentials/postgres-<cluster>/<app>-password.txt
 #    (git-ignored, mode 0600). To change it: edit or delete the file and re-run with -e reseal=true.
 # 2. Seals Secret pg-<app> (namespace databases, type kubernetes.io/basic-auth) into
-#    kubernetes/clusters/<cluster>/platform/postgres/app-<app>-sealedsecret.yaml. Keys: username, password, host,
-#    port, dbname, uri. CloudNativePG reads username/password for the role; the Reflector annotations mirror the
-#    whole Secret into <app_namespace>, where the app reads it. Re-sealed only when missing or with -e reseal=true.
-# 3. Writes kubernetes/clusters/<cluster>/platform/postgres/app-<app>.yaml: a DatabaseRole (login, password from
-#    pg-<app>) and a Database owned by it. Both keep the role/database in PostgreSQL if the files are removed
-#    (reclaim policy retain): dropping an app's data is a manual step.
-# 4. Does NOT commit: add both files to kubernetes/clusters/<cluster>/platform/postgres/kustomization.yaml, review,
-#    then commit and push from the jumpbox.
+#    kubernetes/clusters/<cluster>/platform/postgres/app-<app-k8s>-sealedsecret.yaml. Keys: username, password, host,
+#    port, dbname, schema, search_path, uri (the uri sets the search_path). CloudNativePG reads username/password for
+#    the role; the Reflector annotations mirror the whole Secret into <app_namespace>. Re-sealed only when missing or
+#    with -e reseal=true - also use it after changing database, reads or writes, so the uri follows.
+# 3. Writes kubernetes/clusters/<cluster>/platform/postgres/app-<app-k8s>.yaml: the login DatabaseRole (password from
+#    pg-<app>, member of the groups it reads/writes) and the group roles <app>_ro / <app>_rw.
+# 4. Writes or extends kubernetes/clusters/<cluster>/platform/postgres/db-<database-k8s>.yaml: the Database (owned by
+#    pgadmin, so apps can't create objects in its public schema) and the list of schemas in it, one per app, each owned
+#    by the app's role. Roles, schemas and databases keep existing in PostgreSQL if the files are removed (reclaim
+#    policy retain): dropping them is a manual step.
+# 5. Does NOT commit: add the new files to kubernetes/clusters/<cluster>/platform/postgres/kustomization.yaml, review,
+#    then commit and push from the jumpbox, and run playbooks/k8s/postgres-schema-grants.yml once Argo CD has synced.
 
 - name: Seal PostgreSQL credentials for an app
   hosts: localhost
@@ -30,14 +46,28 @@
     pg_namespace: databases
     pg_host: "{{ pg_cluster }}-rw.{{ pg_namespace }}.svc.cluster.local"
     pg_port: 5432
+    pg_admin_role: pgadmin
     reseal: false
+    database: "{{ app }}"
+    reads: ""
+    writes: ""
+    reads_list: "{{ (reads | string).split(',') | map('trim') | reject('equalto', '') | list }}"
+    writes_list: "{{ (writes | string).split(',') | map('trim') | reject('equalto', '') | list }}"
+    member_of: >-
+      {{ (reads_list | map('regex_replace', '$', '_ro') | list)
+         + (writes_list | map('regex_replace', '$', '_rw') | list) }}
+    search_path: "{{ ([app] + reads_list + writes_list) | unique | join(',') }}"
+    reserved_databases: [app, postgres, template0, template1]
     repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
     postgres_dir: "{{ playbook_dir ~ '/../../inventory/credentials/postgres-' ~ cluster }}"
     artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
     out_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/platform/postgres"
-    sealed_file: "{{ out_dir }}/app-{{ app }}-sealedsecret.yaml"
-    manifest_file: "{{ out_dir }}/app-{{ app }}.yaml"
-    secret_name: "pg-{{ app }}"
+    sealed_file: "{{ out_dir }}/app-{{ app_k8s }}-sealedsecret.yaml"
+    manifest_file: "{{ out_dir }}/app-{{ app_k8s }}.yaml"
+    database_file: "{{ out_dir }}/db-{{ database_k8s }}.yaml"
+    app_k8s: "{{ app | replace('_', '-') }}" # Kubernetes name of the app: Secret, files, resources
+    database_k8s: "{{ database | replace('_', '-') }}"
+    secret_name: "pg-{{ app_k8s }}"
     kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
   environment:
     KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
@@ -46,20 +76,57 @@
       ansible.builtin.assert:
         that:
           - app is defined
-          - app is match('^[a-z][a-z0-9]{0,39}$')
-          - app != 'app' # pg-main's own bootstrap role/database
+          - app | length <= 40
+          - database | length <= 40
+          - app is match('^[a-z][a-z0-9]*(_[a-z0-9]+)*$')
+          - app not in reserved_databases # pg-main's own bootstrap role/database, system databases
           - app_namespace is defined
           - app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
           - app_namespace != pg_namespace
+          - database is match('^[a-z][a-z0-9]*(_[a-z0-9]+)*$')
+          - database not in reserved_databases
+          - reads_list | select('match', '^[a-z][a-z0-9]*(_[a-z0-9]+)*$') | list | length == reads_list | length
+          - writes_list | select('match', '^[a-z][a-z0-9]*(_[a-z0-9]+)*$') | list | length == writes_list | length
+          - app not in reads_list
+          - app not in writes_list
         fail_msg: >-
-          Usage: -e app=<name> -e app_namespace=<namespace>. app: lowercase letters and digits, starting with a letter,
-          max 40 characters, not "app". app_namespace: a valid namespace name other than {{ pg_namespace }}.
+          Usage: -e app=<name> -e app_namespace=<namespace> [-e database=<name>] [-e reads=a,b] [-e writes=c].
+          app, database, reads, writes: lowercase letters and digits, starting with a letter, max 40 characters; app and
+          database not one of {{ reserved_databases | join(', ') }}. app_namespace: a valid namespace name other than
+          {{ pg_namespace }}. An app can't list itself in reads or writes.
 
     - name: Check that kubeseal is installed (run argocd-bootstrap.yml first)
       ansible.builtin.stat:
         path: "{{ kubeseal }}"
       register: pgseal_kubeseal
       failed_when: not pgseal_kubeseal.stat.exists
+
+    - name: Check whether the database file exists
+      ansible.builtin.stat:
+        path: "{{ database_file }}"
+      register: pgseal_database_stat
+
+    - name: Read the database file
+      ansible.builtin.slurp:
+        src: "{{ database_file }}"
+      register: pgseal_database_slurp
+      when: pgseal_database_stat.stat.exists
+
+    - name: Work out the schemas of the database
+      ansible.builtin.set_fact:
+        pgseal_schemas: >-
+          {{ ((pgseal_database_slurp.content | b64decode | from_yaml).spec.schemas | default([]) | map(attribute='name') | list
+               if pgseal_database_stat.stat.exists else []) }}
+
+    - name: Check that everything this app reads or writes is in the same database
+      ansible.builtin.assert:
+        that:
+          - (reads_list + writes_list) | difference(pgseal_schemas) | length == 0
+        fail_msg: >-
+          Cross-schema access needs the same database: {{ (reads_list + writes_list) | difference(pgseal_schemas) | join(', ') }}
+          {{ "isn't" if ((reads_list + writes_list) | difference(pgseal_schemas) | length) == 1 else "aren't" }} a schema
+          in database {{ database }} (its schemas: {{ pgseal_schemas | join(', ') or 'none yet' }}). Seal those apps first
+          with -e database={{ database }}.
 
     - name: Create the credentials directory
       ansible.builtin.file:
@@ -103,8 +170,10 @@
             password: "{{ pgseal_password }}"
             host: "{{ pg_host }}"
             port: "{{ pg_port }}"
-            dbname: "{{ app }}"
-            uri: "postgresql://{{ app }}:{{ pgseal_password }}@{{ pg_host }}:{{ pg_port }}/{{ app }}"
+            dbname: "{{ database }}"
+            schema: "{{ app }}"
+            search_path: "{{ search_path }}"
+            uri: "postgresql://{{ app }}:{{ pgseal_password }}@{{ pg_host }}:{{ pg_port }}/{{ database }}?options=-csearch_path%3D{{ search_path | replace(',', '%2C') }}"
       register: pgseal_output
       when: not pgseal_sealed.stat.exists or not pgseal_password_file.stat.exists or reseal | bool
       no_log: true
@@ -114,7 +183,8 @@
         dest: "{{ sealed_file }}"
         content: |
           # Encrypted PostgreSQL credentials of app "{{ app }}" (Secret {{ secret_name }}, namespace {{ pg_namespace }}, role and
-          # database "{{ app }}" in {{ pg_cluster }}). Reflector mirrors the decrypted Secret into the namespace {{ app_namespace }}.
+          # schema "{{ app }}" in database "{{ database }}" of {{ pg_cluster }}). Reflector mirrors the decrypted Secret into the
+          # namespace {{ app_namespace }}.
           # Generated by ansible/playbooks/k8s/postgres-seal-app.yml - only the cluster's Sealed Secrets controller can
           # decrypt it. The plain password stays on the jumpbox: ansible/inventory/credentials/postgres-{{ cluster }}/{{ app }}-password.txt
           # SkipDryRunOnMissingResource: synced together with the Sealed Secrets CRD on a fresh cluster.
@@ -135,17 +205,20 @@
                   reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "{{ app_namespace }}"
       when: pgseal_output is changed
 
-    - name: Write the DatabaseRole and Database into the repo checkout
+    - name: Write the roles of the app into the repo checkout
       ansible.builtin.copy:
         dest: "{{ manifest_file }}"
         content: |
-          # Role and database of app "{{ app }}" in {{ pg_cluster }} (app namespace {{ app_namespace }}, credentials Secret {{ secret_name }}).
-          # Generated by ansible/playbooks/k8s/postgres-seal-app.yml. Removing this file keeps the role and the data in
+          # Roles of app "{{ app }}" in {{ pg_cluster }} (app namespace {{ app_namespace }}, credentials Secret {{ secret_name }}):
+          # the login role {{ app }} and the group roles {{ app }}_ro / {{ app }}_rw that other apps of the same database join
+          # to read / write this app's schema (privileges: playbooks/k8s/postgres-schema-grants.yml).
+          # The schema itself is listed in db-{{ database_k8s }}.yaml.
+          # Generated by ansible/playbooks/k8s/postgres-seal-app.yml. Removing this file keeps the roles and the data in
           # PostgreSQL (reclaim policy retain); drop them by hand (kubectl cnpg psql {{ pg_cluster }} -n {{ pg_namespace }}).
           apiVersion: postgresql.cnpg.io/v1
           kind: DatabaseRole
           metadata:
-            name: {{ app }}
+            name: {{ app_k8s }}
             namespace: {{ pg_namespace }}
             annotations:
               argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
@@ -156,34 +229,77 @@
             login: true
             passwordSecret:
               name: {{ secret_name }}
+          {% if member_of %}
+            inRoles:
+          {% for r in member_of %}
+              - {{ r }}
+          {% endfor %}
+          {% endif %}
             databaseRoleReclaimPolicy: retain
+          {% for suffix in ['ro', 'rw'] %}
           ---
           apiVersion: postgresql.cnpg.io/v1
-          kind: Database
+          kind: DatabaseRole
           metadata:
-            name: {{ app }}
+            name: {{ app_k8s }}-{{ suffix }}
             namespace: {{ pg_namespace }}
             annotations:
               argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
           spec:
             cluster:
               name: {{ pg_cluster }}
-            name: {{ app }}
-            owner: {{ app }}
-            databaseReclaimPolicy: retain
+            name: {{ app }}_{{ suffix }}
+            login: false
+            databaseRoleReclaimPolicy: retain
+          {% endfor %}
         mode: "0644"
       register: pgseal_manifest
+
+    - name: Write the database and its schemas into the repo checkout
+      ansible.builtin.copy:
+        dest: "{{ database_file }}"
+        content: |
+          # Database "{{ database }}" of {{ pg_cluster }} and the schemas in it: one per app, each owned by the app's role (the
+          # roles are in app-<app>.yaml). The database is owned by {{ pg_admin_role }}, so apps can't create objects in its
+          # public schema - only in their own. Schemas of one database can be queried together (reads/writes of
+          # playbooks/k8s/postgres-seal-app.yml). Generated and extended by that playbook; removing this file or an entry
+          # keeps the database/schema and the data in PostgreSQL (reclaim policy retain).
+          apiVersion: postgresql.cnpg.io/v1
+          kind: Database
+          metadata:
+            name: {{ database_k8s }}
+            namespace: {{ pg_namespace }}
+            annotations:
+              argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+          spec:
+            cluster:
+              name: {{ pg_cluster }}
+            name: {{ database }}
+            owner: {{ pg_admin_role }}
+            databaseReclaimPolicy: retain
+            schemas:
+          {% for s in (pgseal_schemas + [app]) | unique | sort %}
+              - name: {{ s }}
+                owner: {{ s }}
+                ensure: present
+          {% endfor %}
+        mode: "0644"
+      register: pgseal_database
 
     - name: Next steps
       ansible.builtin.debug:
         msg: >-
           {{ (['Files written: ' ~ (written | map('relpath', repo_root) | join(', ')),
-               'Add both to kubernetes/clusters/' ~ cluster ~ '/platform/postgres/kustomization.yaml (resources:):',
-               '  - app-' ~ app ~ '.yaml',
-               '  - app-' ~ app ~ '-sealedsecret.yaml',
-               'then commit and push from the jumpbox. The app reads Secret ' ~ secret_name ~ ' in namespace ' ~ app_namespace ~ '.'])
+               'Add them to kubernetes/clusters/' ~ cluster ~ '/platform/postgres/kustomization.yaml (resources:) if not listed yet:',
+               '  - app-' ~ app_k8s ~ '.yaml',
+               '  - app-' ~ app_k8s ~ '-sealedsecret.yaml',
+               '  - db-' ~ database_k8s ~ '.yaml',
+               'then commit and push from the jumpbox. Once Argo CD has synced, run: ansible-playbook playbooks/k8s/postgres-schema-grants.yml',
+               'The app reads Secret ' ~ secret_name ~ ' in namespace ' ~ app_namespace ~ ' (database ' ~ database ~ ', schema ' ~ app ~ ').'])
              if written else
-             ['Nothing to do: both files are up to date (use -e reseal=true to re-seal).'] }}
+             ['Nothing to do: all files are up to date (use -e reseal=true to re-seal).'] }}
       vars:
         written: >-
-          {{ ([sealed_file] if pgseal_output is changed else []) + ([manifest_file] if pgseal_manifest is changed else []) }}
+          {{ ([sealed_file] if pgseal_output is changed else [])
+             + ([manifest_file] if pgseal_manifest is changed else [])
+             + ([database_file] if pgseal_database is changed else []) }}

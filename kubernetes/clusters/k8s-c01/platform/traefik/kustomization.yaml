@@ -6,6 +6,8 @@ resources:
   - ../../../../platform/traefik
   - dashboard-middlewares.yaml
   - dashboard-ingressroute.yaml
+  - default-tls.yaml # Traefik's default certificate: the wildcard below
+  # - wildcard-home-tls-sealedsecret.yaml # add once sealed: tls-seal-cert.yml -e dir=platform/traefik ... (README)
 patches:
   - path: deployment-patch.yaml
   - path: service-patch.yaml

@@ -54,7 +54,7 @@ home-infra/
 │   │   ├── site.yml              # Connectivity check
 │   │   ├── k8s/                  # Kubernetes: preflight, cluster, scale, upgrade, remove-node, reset,
 │   │   │                         #   etcd-backup, argocd-bootstrap, registry-seal-password, registry-client-setup,
-│   │   │                         #   argocd-github-app-seal, postgres-seal-app, seal-app-secret, tls-seal-cert,
+│   │   │                         #   argocd-github-app-seal, postgres-seal-app, postgres-schema-grants, seal-app-secret, tls-seal-cert,
 │   │   │                         #   verify
 │   │   ├── db/                   # PostgreSQL admin certificate: postgres-admin-setup, postgres-admin-renew
 │   │   └── maintenance/          # grow-root-fs
@@ -64,7 +64,7 @@ home-infra/
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
     │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
     │                             #   public-apps-access, valkey, cloudnative-pg, postgres, reflector
-    ├── apps/                     # Reusable bases of public applications: application-tracker (+ -builds)
+    ├── apps/                     # Reusable bases of public applications (none at the moment)
     └── clusters/
         └── k8s-c01/
             ├── applications/     # One Argo CD Application per platform component and per public app, plus
@@ -1026,7 +1026,8 @@ the namespace `databases` (`kubernetes/clusters/k8s-c01/platform/postgres/cluste
 | Admin | No superuser over the network (`enableSuperuserAccess: false`). On the jumpbox: `kubectl cnpg psql pg-main -n databases` |
 | Backups | **None yet.** The replica covers losing one node, not deleted data or losing both volumes. Planned: Barman Cloud plugin to S3 storage outside the cluster, added without recreating `pg-main` |
 
-The database `app` (owner `app`, credentials in Secret `pg-main-app`) exists only for checks – apps get their own.
+The database `app` (owner `app`, credentials in Secret `pg-main-app`) exists only for checks – apps get their own role
+and schema.
 
 **Checks** (jumpbox):
 
@@ -1037,24 +1038,47 @@ kubectl cnpg psql pg-main -n databases -- -c 'select version()'
 kubectl cnpg promote pg-main pg-main-<n> -n databases          # switchover test: <n> = the current replica
 ```
 
-**Adding an app** (one role + database per app; nothing needed in the app's repo for credentials):
+**Adding an app** (one role + one schema per app; nothing needed in the app's repo for credentials). The schema lives
+in the app's **own database** (default) or in a **database shared with other apps**:
 
-1. On the jumpbox, from `ansible/`:
+1. On the jumpbox, from `ansible/`. `app` and `database` are Postgres names: lowercase letters, digits and single
+   underscores (`job_hunter_web`); the Kubernetes names derived from them use hyphens (Secret `pg-job-hunter-web`,
+   files `app-job-hunter-web.yaml`, `db-job-hunter.yaml`).
 
    ```sh
+   # own database (name = app):
    ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app01 -e app_namespace=my-app
+   # shared database "shared01" (created by the first app that names it):
+   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app02 -e app_namespace=ns2 -e database=shared01
+   # ... and this app may also read app02's schema (or -e writes=app02 to read and write):
+   ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=app03 -e app_namespace=ns3 -e database=shared01 -e reads=app02
    ```
 
-   It writes `app-<app>.yaml` (a `DatabaseRole` with login and a `Database` owned by it) and
-   `app-<app>-sealedsecret.yaml` (Secret `pg-<app>`, type `kubernetes.io/basic-auth`, keys `username`, `password`,
-   `host`, `port`, `dbname`, `uri`) into `kubernetes/clusters/k8s-c01/platform/postgres/`. The password stays in
-   `ansible/inventory/credentials/postgres-k8s-c01/<app>-password.txt`.
-2. Add both files to `resources:` in that folder's `kustomization.yaml`, commit, push.
-3. The operator creates the role and database; Reflector mirrors Secret `pg-<app>` into the app's namespace (it
-   follows password changes). Point the app at it, e.g. `DATABASE_URL` from key `uri`.
+   It writes into `kubernetes/clusters/k8s-c01/platform/postgres/`:
+   - `app-<app>.yaml` (`<app>` with hyphens, likewise below): the login `DatabaseRole` (member of the groups it reads/writes) and the group roles
+     `<app>_ro` / `<app>_rw`;
+   - `app-<app>-sealedsecret.yaml`: Secret `pg-<app>`, type `kubernetes.io/basic-auth`, keys `username`, `password`,
+     `host`, `port`, `dbname`, `schema`, `search_path`, `uri` (the `uri` sets the `search_path`);
+   - `db-<database>.yaml`: the `Database` (owned by `pgadmin`) and the list of schemas in it, one per app, each owned
+     by the app's role. Written once, then extended by each app that joins the database.
 
-App names land in this public repo (file names, role and database names, the target namespace in the Reflector
-annotations): use neutral names (`app01`) for private apps. Removing an app's files keeps its role and data
+   The password stays in `ansible/inventory/credentials/postgres-k8s-c01/<app>-password.txt`. After changing
+   `database`, `reads` or `writes` of an existing app, re-run with `-e reseal=true` so the Secret's `uri` follows.
+2. Add the new files to `resources:` in that folder's `kustomization.yaml`, commit, push.
+3. The operator creates the roles, the database and the schema; Reflector mirrors Secret `pg-<app>` into the app's
+   namespace (it follows password changes). Point the app at it, e.g. `DATABASE_URL` from key `uri`.
+4. Jumpbox: `ansible-playbook playbooks/k8s/postgres-schema-grants.yml` – grants the group roles of every schema
+   their privileges (SQL; CloudNativePG can't declare grants). Re-run after adding an app or schema; it only adds
+   grants.
+
+**Schemas:** the database is owned by `pgadmin`, so the app can't create objects in `public` – only in its own
+schema (`verify.yml` fails if `public` holds objects). Several apps in one database stay separated by schema, and an app
+can query another's schema only if it is a member of that schema's `_ro` / `_rw` group (`reads=` / `writes=`),
+using a qualified name (`app02.items`). PostgreSQL can't query across databases, so apps that need each other's data
+must share a database; apps that don't should keep their own (separate connection limits, extensions and dumps).
+
+App names land in this public repo (file names, role, schema and database names, the target namespace in the Reflector
+annotations): use neutral names (`app01`) for private apps. Removing an app's files keeps its roles, schema and data
 (reclaim policy `retain`) – drop them by hand with `kubectl cnpg psql`. To change a password: delete the password file
 and re-run the playbook with `-e reseal=true`.
 
@@ -1122,7 +1146,7 @@ Keep public and private apps in separate namespaces – Argo CD warns (`SharedRe
 Applications manage the same resource.
 
 An app whose own repo has Kustomize manifests can use them as a **remote base** instead (pinned to a commit), with
-`kubernetes/apps/<app>/` as a Kustomize `Component` of homelab patches – as application-tracker does. The project's
+`kubernetes/apps/<app>/` as a Kustomize `Component` of homelab patches. The project's
 source restriction only covers the Application's repo (this one); the remote base is fetched by Argo CD's repo server
 from GitHub on each render.
 
@@ -1133,43 +1157,36 @@ from GitHub on each render.
 `tls-seal-cert.yml` (below).
 
 **Public hostnames and certificates:** the Ingress uses Traefik (`ingressClassName: traefik`, the `websecure`
-entrypoint annotations) and a DNS record per hostname pointing at `192.168.1.205`. The domain's DNS host (domains.ch)
-has no API, so cert-manager can't get Let's Encrypt certificates for it: they're issued and renewed **by hand** on the
-jumpbox with certbot's manual DNS challenge and sealed into the overlay:
+entrypoint annotations). The domain's DNS host (domains.ch) has no API, so cert-manager can't get Let's Encrypt
+certificates for it: they're issued and renewed **by hand** on the jumpbox with certbot's manual DNS challenge and
+sealed into the repo.
+
+**Wildcard `*.home.daveri.ch` (the normal way):** one certificate for every app under `home.daveri.ch`. It is Traefik's
+default certificate (`TLSStore default` in `kubernetes/clusters/k8s-c01/platform/traefik/default-tls.yaml`, Secret
+`wildcard-home-tls` in the namespace `traefik`), so an Ingress only lists its hosts under `tls:` - with no `secretName` -
+and a new subdomain needs nothing but a name: the DNS record `*.home` -> `192.168.1.205` (Traefik) covers all of them.
+The wildcard covers one label: `app.home.daveri.ch`, not `a.app.home.daveri.ch`.
 
 ```sh
-cd ~/home-infra/ansible
-ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=<overlay> -e app_namespace=<ns> -e secret=<tls secret> -e domains=<host1,host2>
+# Jumpbox, from ~/home-infra/ansible
+ansible-playbook playbooks/k8s/tls-seal-cert.yml -e dir=platform/traefik -e app_namespace=traefik \
+  -e secret=wildcard-home-tls -e 'domains=*.home.daveri.ch'
 # No certificate yet, or it expires within 30 days: it stops and says to run
-#   bash inventory/credentials/letsencrypt/certbot-<first host>.sh
-# (as ansible - not with sudo, which would put the certificate in /etc/letsencrypt). certbot shows one TXT record per
-# hostname (_acme-challenge.<host>) to add at the DNS host and waits; add them, wait a minute, confirm. Run the
-# playbook again: it seals the certificate. Then commit and push; delete the TXT records.
+#   bash inventory/credentials/letsencrypt/certbot-home.daveri.ch.sh
+# (as ansible - not with sudo, which would put the certificate in /etc/letsencrypt). certbot shows ONE TXT record,
+# _acme-challenge.home, to add at domains.ch (at a renewal: change the value of the record that stays there) and
+# waits; wait a minute, confirm. Run the playbook again: it seals the certificate into
+# kubernetes/clusters/k8s-c01/platform/traefik/wildcard-home-tls-sealedsecret.yaml. First time: uncomment that file in
+# the kustomization.yaml next to it. Commit and push; Traefik picks the new certificate up on its own.
 ```
+
+**A certificate for single hostnames** (an app outside `home.daveri.ch`, or one that needs its own certificate) is
+sealed into the app's overlay instead, with `-e app=<overlay> -e app_namespace=<ns> -e secret=<tls secret>
+-e domains=<host1,host2>` (the Ingress's `tls[].secretName` is that secret), plus a DNS record per hostname.
 
 Certificates last at most 90 days (Let's Encrypt is shortening this); `verify.yml` fails when one has fewer than 14
 days left, so run it regularly. Moving the domain's DNS to a host with an API (e.g. Cloudflare) would let
 cert-manager renew automatically.
-
-### application-tracker
-
-[application-tracker](https://github.com/davidarich/application-tracker) (public): the web app, its JSON API and its
-MCP server – https://tracker.daveri.ch and https://mcp.tracker.daveri.ch – with its database `apptracker` in pg-main.
-
-| Piece | Where |
-|---|---|
-| Image builds: CronWorkflows `build-app-tracker`, `-api`, `-mcp` (Dockerfile targets web, api, mcp) | `kubernetes/apps/application-tracker-builds/` |
-| Homelab patches (Component): Postgres URL, migrate Job as an Argo CD sync hook, uploads on local-path (1 web pod), replicas, Traefik | `kubernetes/apps/application-tracker/` |
-| Base (the app repo's `kubernetes/` at one commit), images, hostnames, sealed `app-tracker-secrets` and `app-tracker-tls` | `kubernetes/clusters/k8s-c01/apps/application-tracker/` |
-| Database role/credentials (`pg-apptracker`, mirrored into `app-tracker`) | `kubernetes/clusters/k8s-c01/platform/postgres/` |
-
-**Releasing a version:** push to the app repo; within about 15 minutes all three images are built with the commit's
-short SHA as tag (`argo -n workflows list`, or `verify.yml`). Then set that commit in the cluster overlay's
-`kustomization.yaml` – the full SHA in the base URL, the short one as the three image tags – commit and push. Argo CD
-runs the migrations (the sync hook) before it updates the pods.
-
-**First account:** `kubectl -n app-tracker exec -it deploy/app-tracker-web -- python manage.py createsuperuser`.
-Uploads (resumes, photos) are on a local-path volume on one worker, like Postgres without backups.
 
 ## Private applications
 

@@ -11,7 +11,8 @@
 # primary. Before draining a node for maintenance, set nodeMaintenanceWindow below.
 #
 # Clients: pg-main-rw.databases.svc:5432 (primary, read-write). Also pg-main-ro (replica only) and pg-main-r (any).
-# One role + database per app, credentials Secret pg-<app> mirrored into the app's namespace (README "PostgreSQL").
+# One role + schema per app, in the app's own database or in a database shared with other apps (db-<database>.yaml);
+# credentials Secret pg-<app> mirrored into the app's namespace (README "PostgreSQL").
 #
 # No backups yet: the replica covers losing one node, not deleted data or losing both volumes. Backups (Barman Cloud
 # plugin to external S3) are added later without recreating the cluster.
@@ -36,7 +37,7 @@ spec:
   enableSuperuserAccess: false
 
   # Only a database "app" owned by role "app" (credentials in Secret pg-main-app), used for checks - not by apps.
-  # Apps get their own role and database (DatabaseRole + Database resources next to this file).
+  # Apps get their own role and schema (DatabaseRole + Database resources next to this file).
   bootstrap:
     initdb:
       database: app

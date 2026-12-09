@@ -3,21 +3,27 @@
 # For domains whose DNS host has no API (so cert-manager can't do the DNS challenge). Renew by hand: the certificate
 # lasts at most 90 days (Let's Encrypt is shortening this), and verify.yml fails 14 days before it expires.
 # Run on the jumpbox, from ansible/:
-#   ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=application-tracker -e app_namespace=app-tracker \
-#     -e secret=app-tracker-tls -e domains=tracker.daveri.ch,mcp.tracker.daveri.ch
+#   ansible-playbook playbooks/k8s/tls-seal-cert.yml -e app=app01 -e app_namespace=ns1 \
+#     -e secret=app01-tls -e domains=app01.example.com,mcp.app01.example.com
+#   Wildcard certificate, shared by every Ingress (Traefik's default certificate, kubernetes/.../platform/traefik):
+#   ansible-playbook playbooks/k8s/tls-seal-cert.yml -e dir=platform/traefik -e app_namespace=traefik \
+#     -e secret=wildcard-home-tls -e 'domains=*.home.daveri.ch'
 #
 # app           - the app's cluster overlay, kubernetes/clusters/<cluster>/apps/<app>/ (the SealedSecret is written there)
-# app_namespace - the namespace of the Ingress
+# dir           - instead of app: the folder, relative to kubernetes/clusters/<cluster>/, to write the SealedSecret into
+# app_namespace - the namespace of the Secret (the Ingress's, or traefik for the default certificate)
 # secret        - the TLS Secret's name (the Ingress's tls[].secretName)
-# domains       - comma-separated hostnames on the certificate; the first one names it (certbot's certificate name)
+# domains       - comma-separated hostnames on the certificate; the first one names it (certbot's certificate name; for
+#                 a wildcard *.example.com that is example.com). A wildcard needs one TXT record,
+#                 _acme-challenge.<the part after *.>, and covers one label (*.home.x.ch: a.home.x.ch, not a.b.home.x.ch).
 #
 # 1. Installs certbot and writes the certbot command for this certificate to a script,
 #    inventory/credentials/letsencrypt/certbot-<first domain>.sh (run it as ansible, without sudo). If there's no
 #    certificate yet, or it expires within renew_days (30), stops and says to run that script - interactive: it shows a
-#    TXT record per hostname (_acme-challenge.<hostname>) to add at the DNS host and waits until you confirm. Add them,
-#    wait a minute, confirm; afterwards delete them.
+#    TXT record per hostname (_acme-challenge.<hostname>) to add at the DNS host and waits until you confirm. Add them
+#    (at a renewal: change the values of the records that stay in place), wait a minute, confirm.
 #    Certificates and the account key: ansible/inventory/credentials/letsencrypt/ (git-ignored).
-# 2. Seals Secret <secret> (type kubernetes.io/tls) into kubernetes/clusters/<cluster>/apps/<app>/<secret>-sealedsecret.yaml
+# 2. Seals Secret <secret> (type kubernetes.io/tls) into kubernetes/clusters/<cluster>/<apps/<app> or dir>/<secret>-sealedsecret.yaml
 #    - when that file doesn't hold this certificate yet (its fingerprint is in the file's header) or -e reseal=true.
 # 3. Does NOT commit: commit and push from the jumpbox. Traefik picks the new certificate up on its own.
 
@@ -33,11 +39,14 @@
     artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
     certbot_dir: "{{ (playbook_dir ~ '/../../inventory/credentials') | realpath }}/letsencrypt"
     domain_list: "{{ domains.split(',') | map('trim') | reject('equalto', '') | list }}"
-    cert_dir: "{{ certbot_dir }}/live/{{ domain_list[0] }}"
-    overlay_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/apps/{{ app }}"
+    cert_dir: "{{ certbot_dir }}/live/{{ cert_name }}"
+    overlay_rel: "{{ dir | default('apps/' ~ (app | default(''))) }}"
+    overlay_dir: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/{{ overlay_rel }}"
+    # certbot's certificate (lineage) name: the first hostname without a leading "*."
+    cert_name: "{{ domain_list[0] | regex_replace('^\\*\\.', '') }}"
     sealed_file: "{{ overlay_dir }}/{{ secret }}-sealedsecret.yaml"
     kubeseal: "{{ lookup('env', 'HOME') }}/.local/bin/kubeseal"
-    certbot_script: "{{ certbot_dir }}/certbot-{{ domain_list[0] }}.sh"
+    certbot_script: "{{ certbot_dir }}/certbot-{{ cert_name }}.sh"
     # As shown to the user (relative to ansible/, where the playbook is run): short enough not to be wrapped.
     certbot_run: "bash {{ certbot_script | relpath((playbook_dir ~ '/../..') | realpath) }}"
   environment:
@@ -46,16 +55,16 @@
     - name: Check the inputs
       ansible.builtin.assert:
         that:
-          - app is defined and app is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+          - (dir is defined and dir is match('^[a-z0-9]([-a-z0-9/]*[a-z0-9])?$') and '..' not in dir) or (app is defined and app is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'))
           - app_namespace is defined and app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
           - secret is defined and secret is match('^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$')
           - domains is defined and domain_list | length > 0
-          - domain_list | select('match', '^[a-z0-9]([-.a-z0-9]*[a-z0-9])?$') | list | length == domain_list | length
+          - domain_list | select('match', '^(\*\.)?[a-z0-9]([-.a-z0-9]*[a-z0-9])?$') | list | length == domain_list | length
         fail_msg: >-
-          Usage: -e app=<overlay folder> -e app_namespace=<namespace> -e secret=<TLS Secret name>
-          -e domains=<host1,host2> (lowercase hostnames).
+          Usage: -e app=<overlay folder> (or -e dir=<folder under kubernetes/clusters/{{ cluster }}>) -e app_namespace=<namespace> -e secret=<TLS Secret name>
+          -e domains=<host1,host2> (lowercase hostnames; a wildcard as '*.example.com', quoted).
 
-    - name: Check that the app's cluster overlay exists
+    - name: Check that the target folder exists
       ansible.builtin.stat:
         path: "{{ overlay_dir }}"
       register: tlsseal_overlay
@@ -91,13 +100,13 @@
           # Written by ansible/playbooks/k8s/tls-seal-cert.yml. Run as ansible (not with sudo), then run the playbook again.
           set -e
           if [ "$(id -u)" = 0 ]; then echo "Run this as ansible, not with sudo." >&2; exit 1; fi
-          exec certbot certonly --manual --preferred-challenges dns             --cert-name {{ domain_list[0] }}           {% for d in domain_list %}
-            -d {{ d }}           {% endfor %}
+          exec certbot certonly --manual --preferred-challenges dns             --cert-name {{ cert_name }}           {% for d in domain_list %}
+            -d '{{ d }}'           {% endfor %}
             --config-dir {{ certbot_dir }}             --work-dir /tmp/certbot --logs-dir /tmp/certbot
 
     - name: Check for a certificate certbot put in /etc/letsencrypt (run with sudo)
       ansible.builtin.stat:
-        path: /etc/letsencrypt/live/{{ domain_list[0] }}/fullchain.pem
+        path: /etc/letsencrypt/live/{{ cert_name }}/fullchain.pem
       register: tlsseal_etc
       become: true
 
@@ -130,7 +139,7 @@
         msg:
           - "certbot ran with sudo (or without --config-dir), so the certificate is in /etc/letsencrypt, owned by root."
           - "Either move it to {{ certbot_dir }} (copy /etc/letsencrypt/*, chown to ansible,"
-          - "replace /etc/letsencrypt in renewal/{{ domain_list[0] }}.conf), or get a new one with: {{ certbot_run }}"
+          - "replace /etc/letsencrypt in renewal/{{ cert_name }}.conf), or get a new one with: {{ certbot_run }}"
       when: tlsseal_cert.stdout_lines[0] == 'missing' and tlsseal_etc.stat.exists
 
     - name: Check that the certificate covers every hostname
@@ -197,8 +206,9 @@
       ansible.builtin.debug:
         msg: >-
           {{ ['Written: ' ~ (sealed_file | relpath(repo_root)) ~ ' (certificate expires ' ~ tlsseal_cert.stdout_lines[1] ~ ').',
-              'Reference it in kubernetes/clusters/' ~ cluster ~ '/apps/' ~ app ~ '/kustomization.yaml (resources:) if it '
-              ~ 'isn''t yet, then commit and push from the jumpbox. Delete the _acme-challenge TXT records at the DNS host.']
+              'Reference it in kubernetes/clusters/' ~ cluster ~ '/' ~ overlay_rel ~ '/kustomization.yaml (resources:) if it '
+              ~ 'isn''t yet, then commit and push from the jumpbox. Keep the _acme-challenge TXT records at the DNS host '
+              ~ '(next renewal: change their values).']
              if tlsseal_output is changed else
              ['Nothing to do: ' ~ (sealed_file | relpath(repo_root)) ~ ' holds the current certificate (expires '
               ~ tlsseal_cert.stdout_lines[1] ~ ').'] }}

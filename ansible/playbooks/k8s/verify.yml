@@ -312,6 +312,32 @@
           sys.exit(1 if bad else 0)
           PY
 
+      # Every Database (db-*.yaml) is applied and its public schema holds no objects: apps keep theirs in their own
+      # schema (postgres-seal-app.yml).
+      - name: PostgreSQL databases and schemas
+        script: |
+          f=$(mktemp); trap 'rm -f "$f"' EXIT
+          {{ kubectl }} -n databases get databases.postgresql.cnpg.io -o json > "$f" 2>/dev/null || { echo "CloudNativePG isn't installed"; exit 3; }
+          primary=$({{ kubectl }} -n databases get cluster pg-main -o jsonpath='{.status.currentPrimary}' 2>/dev/null)
+          [ -n "$primary" ] || { echo "pg-main has no primary"; exit 1; }
+          python3 - "$f" <<'PY' > "$f.names"
+          import json, sys
+          for d in json.load(open(sys.argv[1]))["items"]:
+              print(d["spec"]["name"], d.get("status", {}).get("applied"), sep="\t")
+          PY
+          [ -s "$f.names" ] || { echo "no Database resources"; exit 3; }
+          bad=0; n=0
+          while IFS=$'\t' read -r db applied; do
+            n=$((n + 1))
+            [ "$applied" = "True" ] || { echo "  $db: not applied by the operator"; bad=1; continue; }
+            cnt=$({{ kubectl }} -n databases exec "$primary" -c postgres -- psql -d "$db" -tAc \
+              "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r','p','v','m','S')")
+            [ "${cnt:-x}" = "0" ] || { echo "  $db: $cnt object(s) in the public schema (apps should use their own schema)"; bad=1; }
+          done < "$f.names"
+          rm -f "$f.names"
+          echo "$n database(s) checked"
+          exit $bad
+
       # The admin role's client certificate (postgres-admin-setup.yml) lasts about 90 days and is renewed by hand
       # (postgres-admin-renew.yml): fail when it expires in fewer days than tls_min_days.
       - name: PostgreSQL admin certificate (pgadmin)

@@ -1,0 +1,129 @@
+---
+# Set the privileges of the group roles <schema>_ro / <schema>_rw on every schema listed in
+# kubernetes/clusters/<cluster>/platform/postgres/db-*.yaml, so an app that is a member of a group (reads= / writes= of
+# postgres-seal-app.yml) can use another app's schema in the same database. CloudNativePG can't declare these grants,
+# so they are SQL, run here. Idempotent: re-run after adding an app or a schema (after Argo CD has synced the files).
+# Run on the jumpbox, from ansible/:
+#   ansible-playbook playbooks/k8s/postgres-schema-grants.yml
+#
+# Per schema s (owned by role s, in its database):
+#   s_ro: USAGE on the schema, SELECT on tables and sequences
+#   s_rw: the same, plus INSERT/UPDATE/DELETE on tables and USAGE/UPDATE on sequences
+# plus matching ALTER DEFAULT PRIVILEGES FOR ROLE s, so tables the app creates later are covered too.
+# It only adds grants; it never revokes any.
+
+- name: Grant the group roles access to the app schemas
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    cluster: k8s-c01
+    pg_cluster: pg-main
+    pg_namespace: databases
+    repo_root: "{{ (playbook_dir ~ '/../../..') | realpath }}"
+    artifacts_dir: "{{ (playbook_dir ~ '/../../inventory/artifacts') | realpath }}"
+    postgres_manifests: "{{ repo_root }}/kubernetes/clusters/{{ cluster }}/platform/postgres"
+    kubectl: "{{ artifacts_dir }}/kubectl"
+  environment:
+    KUBECONFIG: "{{ artifacts_dir }}/admin.conf"
+  tasks:
+    - name: Find the database files
+      ansible.builtin.find:
+        paths: "{{ postgres_manifests }}"
+        patterns: "db-*.yaml"
+      register: pggrants_files
+
+    - name: Read the database files
+      ansible.builtin.slurp:
+        src: "{{ item.path }}"
+      loop: "{{ pggrants_files.files }}"
+      loop_control:
+        label: "{{ item.path | basename }}"
+      register: pggrants_slurped
+
+    - name: List the databases and their schemas
+      ansible.builtin.set_fact:
+        pggrants_docs: "{{ pggrants_slurped.results | map(attribute='content') | map('b64decode') | map('from_yaml') | list }}"
+
+    - name: Check that there is something to do
+      ansible.builtin.assert:
+        that: pggrants_docs | length > 0
+        fail_msg: "No db-*.yaml files in {{ postgres_manifests }} - run postgres-seal-app.yml first."
+
+    - name: Read the cluster
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_namespace }} get cluster {{ pg_cluster }} -o json"
+      register: pggrants_cluster_json
+      changed_when: false
+
+    - name: Check that the cluster is healthy
+      ansible.builtin.assert:
+        that:
+          - pggrants_cluster.status.phase == 'Cluster in healthy state'
+          - pggrants_cluster.status.currentPrimary is defined
+        fail_msg: "{{ pg_cluster }} isn't healthy (phase: {{ pggrants_cluster.status.phase | default('unknown') }})."
+      vars:
+        pggrants_cluster: "{{ pggrants_cluster_json.stdout | from_json }}"
+
+    - name: Check that the databases, schemas and roles exist (wait for Argo CD to sync, then re-run)
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl }}"
+          - -n
+          - "{{ pg_namespace }}"
+          - exec
+          - "{{ (pggrants_cluster_json.stdout | from_json).status.currentPrimary }}"
+          - -c
+          - postgres
+          - --
+          - psql
+          - -d
+          - "{{ item.0.spec.name }}"
+          - -tAc
+          - >-
+            select (select count(*) from pg_namespace where nspname = '{{ item.1.name }}')
+            + (select count(*) from pg_roles where rolname in ('{{ item.1.name }}', '{{ item.1.name }}_ro', '{{ item.1.name }}_rw'))
+      loop: "{{ pggrants_docs | subelements('spec.schemas') }}"
+      loop_control:
+        label: "{{ item.0.spec.name }}.{{ item.1.name }}"
+      register: pggrants_check
+      changed_when: false
+      failed_when: pggrants_check.rc != 0 or pggrants_check.stdout | trim != '4'
+
+    - name: Grant privileges on the schemas
+      ansible.builtin.command:
+        argv:
+          - "{{ kubectl }}"
+          - -n
+          - "{{ pg_namespace }}"
+          - exec
+          - -i
+          - "{{ (pggrants_cluster_json.stdout | from_json).status.currentPrimary }}"
+          - -c
+          - postgres
+          - --
+          - psql
+          - -d
+          - "{{ item.0.spec.name }}"
+          - -v
+          - ON_ERROR_STOP=1
+          - -q
+        stdin: |
+          GRANT USAGE ON SCHEMA {{ item.1.name }} TO {{ item.1.name }}_ro, {{ item.1.name }}_rw;
+          GRANT SELECT ON ALL TABLES IN SCHEMA {{ item.1.name }} TO {{ item.1.name }}_ro, {{ item.1.name }}_rw;
+          GRANT SELECT ON ALL SEQUENCES IN SCHEMA {{ item.1.name }} TO {{ item.1.name }}_ro, {{ item.1.name }}_rw;
+          GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {{ item.1.name }} TO {{ item.1.name }}_rw;
+          GRANT USAGE, UPDATE ON ALL SEQUENCES IN SCHEMA {{ item.1.name }} TO {{ item.1.name }}_rw;
+          ALTER DEFAULT PRIVILEGES FOR ROLE {{ item.1.name }} IN SCHEMA {{ item.1.name }} GRANT SELECT ON TABLES TO {{ item.1.name }}_ro, {{ item.1.name }}_rw;
+          ALTER DEFAULT PRIVILEGES FOR ROLE {{ item.1.name }} IN SCHEMA {{ item.1.name }} GRANT INSERT, UPDATE, DELETE ON TABLES TO {{ item.1.name }}_rw;
+          ALTER DEFAULT PRIVILEGES FOR ROLE {{ item.1.name }} IN SCHEMA {{ item.1.name }} GRANT SELECT ON SEQUENCES TO {{ item.1.name }}_ro, {{ item.1.name }}_rw;
+          ALTER DEFAULT PRIVILEGES FOR ROLE {{ item.1.name }} IN SCHEMA {{ item.1.name }} GRANT USAGE, UPDATE ON SEQUENCES TO {{ item.1.name }}_rw;
+      loop: "{{ pggrants_docs | subelements('spec.schemas') }}"
+      loop_control:
+        label: "{{ item.0.spec.name }}.{{ item.1.name }}"
+      changed_when: false
+
+    - name: Done
+      ansible.builtin.debug:
+        msg: >-
+          Granted on {{ pggrants_docs | subelements('spec.schemas') | map('last') | map(attribute='name') | list | length }}
+          schema(s): {{ pggrants_docs | map(attribute='spec.name') | join(', ') }}.
