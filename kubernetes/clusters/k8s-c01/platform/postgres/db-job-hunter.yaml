@@ -17,6 +17,9 @@ spec:
   owner: pgadmin
   databaseReclaimPolicy: retain
   schemas:
+    - name: app01
+      owner: app01
+      ensure: present
     - name: job_hunter_web
       owner: job_hunter_web
       ensure: present
