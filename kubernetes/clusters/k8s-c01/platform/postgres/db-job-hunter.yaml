@@ -1,0 +1,22 @@
+# Database "job_hunter" of pg-main and the schemas in it: one per app, each owned by the app's role (the
+# roles are in app-<app>.yaml). The database is owned by pgadmin, so apps can't create objects in its
+# public schema - only in their own. Schemas of one database can be queried together (reads/writes of
+# playbooks/k8s/postgres-seal-app.yml). Generated and extended by that playbook; removing this file or an entry
+# keeps the database/schema and the data in PostgreSQL (reclaim policy retain).
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: job-hunter
+  namespace: databases
+  annotations:
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  cluster:
+    name: pg-main
+  name: job_hunter
+  owner: pgadmin
+  databaseReclaimPolicy: retain
+  schemas:
+    - name: job_hunter_web
+      owner: job_hunter_web
+      ensure: present
