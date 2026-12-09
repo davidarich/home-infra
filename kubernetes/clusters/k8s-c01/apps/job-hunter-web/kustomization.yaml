@@ -1,7 +1,6 @@
 # job-hunter-web on k8s-c01: https://job-hunter.home.daveri.ch (site, /api/) and https://job-hunter-mcp.home.daveri.ch (MCP).
 # Base: the app repo's kubernetes/ folder at one commit, adapted by kubernetes/apps/job-hunter-web (Component). The base
-# names its namespace and resources app-tracker*: the namespace is replaced below (job-hunter, shared with later apps),
-# the resource names stay until the app repo renames them.
+# names its namespace job-hunter-web: replaced below by job-hunter, shared with later apps.
 #
 # Release a new version: once its three images are built (job-hunter-web-builds; argo list -n workflows or
 # verify.yml), set the commit below - the full SHA in the base URL and the short one (7 characters) as all three
@@ -14,23 +13,23 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: job-hunter
 resources:
-  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=890c47408713ec08f98ecf23a7893be797064701
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=05285eb310a274fdc8483170267347545573bd7d
   # DJANGO_SECRET_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
-  - app-tracker-secrets-sealedsecret.yaml
+  - job-hunter-web-secrets-sealedsecret.yaml
 components:
   - ../../../../apps/job-hunter-web
 images:
-  - name: app-tracker
+  - name: job-hunter-web
     newName: 192.168.1.209/job-hunter-web
-    newTag: 890c474
-  - name: app-tracker-api
+    newTag: 05285eb
+  - name: job-hunter-web-api
     newName: 192.168.1.209/job-hunter-web-api
-    newTag: 890c474
-  - name: app-tracker-mcp
+    newTag: 05285eb
+  - name: job-hunter-web-mcp
     newName: 192.168.1.209/job-hunter-web-mcp
-    newTag: 890c474
+    newTag: 05285eb
 configMapGenerator:
-  - name: app-tracker-config
+  - name: job-hunter-web-config
     behavior: merge
     literals:
       - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost
@@ -39,7 +38,7 @@ configMapGenerator:
 patches:
   - target:
       kind: Ingress
-      name: app-tracker
+      name: job-hunter-web
     patch: |-
       - op: replace
         path: /spec/tls/0/hosts

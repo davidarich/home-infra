@@ -1199,19 +1199,16 @@ pg-main, a database that later apps in `job-hunter` can share (see [PostgreSQL](
 |---|---|
 | Image builds: CronWorkflows `build-job-hunter-web`, `-api`, `-mcp` (Dockerfile targets web, api, mcp) | `kubernetes/apps/job-hunter-web-builds/` |
 | Homelab patches (Component): Postgres URL, migrate Job as an Argo CD sync hook, uploads on local-path (1 web pod), replicas, Traefik | `kubernetes/apps/job-hunter-web/` |
-| Base (the app repo's `kubernetes/` at one commit), images, hostnames, sealed `app-tracker-secrets` | `kubernetes/clusters/k8s-c01/apps/job-hunter-web/` |
+| Base (the app repo's `kubernetes/` at one commit), images, hostnames, sealed `job-hunter-web-secrets` | `kubernetes/clusters/k8s-c01/apps/job-hunter-web/` |
 | Database role/credentials (`pg-job-hunter-web`, mirrored into `job-hunter`), the database `job_hunter` | `kubernetes/clusters/k8s-c01/platform/postgres/` |
-
-The app repo's manifests still call their resources `app-tracker-*` (Deployments, Secret `app-tracker-secrets`,
-images); they keep those names inside `job-hunter` until the repo renames them.
 
 **Setting it up** (jumpbox, from `~/home-infra/ansible`; then commit and push):
 
 ```sh
 ansible-playbook playbooks/k8s/postgres-seal-app.yml -e app=job_hunter_web -e database=job_hunter -e app_namespace=job-hunter
-ansible-playbook playbooks/k8s/seal-app-secret.yml -e app=job-hunter-web -e app_namespace=job-hunter -e secret=app-tracker-secrets -e keys=DJANGO_SECRET_KEY
+ansible-playbook playbooks/k8s/seal-app-secret.yml -e app=job-hunter-web -e app_namespace=job-hunter -e secret=job-hunter-web-secrets -e keys=DJANGO_SECRET_KEY
 # add app-job-hunter-web.yaml, app-job-hunter-web-sealedsecret.yaml, db-job-hunter.yaml to platform/postgres/kustomization.yaml
-# and app-tracker-secrets-sealedsecret.yaml to apps/job-hunter-web/kustomization.yaml; once Argo CD has synced:
+# and job-hunter-web-secrets-sealedsecret.yaml to apps/job-hunter-web/kustomization.yaml; once Argo CD has synced:
 ansible-playbook playbooks/k8s/postgres-schema-grants.yml
 ```
 
@@ -1220,7 +1217,7 @@ short SHA as tag (`argo -n workflows list`, or `verify.yml`). Then set that comm
 `kustomization.yaml` - the full SHA in the base URL, the short one as the three image tags - commit and push. Argo CD
 runs the migrations (the sync hook) before it updates the pods.
 
-**First account:** `kubectl -n job-hunter exec -it deploy/app-tracker-web -- python manage.py createsuperuser`.
+**First account:** `kubectl -n job-hunter exec -it deploy/job-hunter-web-web -- python manage.py createsuperuser`.
 Uploads (resumes, photos) are on a local-path volume on one worker, like Postgres without backups.
 
 **Sharing the namespace:** the base's NetworkPolicy denies all ingress in `job-hunter` except to this app's pods

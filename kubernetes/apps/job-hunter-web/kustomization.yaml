@@ -4,8 +4,7 @@
 #
 #   - Database: the shared PostgreSQL cluster pg-main. DJANGO_DATABASE_URL comes from Secret pg-job-hunter-web (key uri),
 #     created by postgres-seal-app.yml (-e app=job_hunter_web -e database=job_hunter -e app_namespace=job-hunter)
-#     and mirrored into the namespace by Reflector. The base still names its resources app-tracker-*: they keep
-#     those names (in the namespace job-hunter) until the app repo renames them.
+#     and mirrored into the namespace by Reflector.
 #   - Migrations: the migrate Job becomes an Argo CD Sync hook (wave 1), recreated and run once per sync; the
 #     Deployments and what depends on their pods (wave 2) are applied after it succeeded. A Job's pod template can't change, so a plain Job would
 #     block every image update.
@@ -15,10 +14,10 @@ apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
 
 patches:
-  # DJANGO_DATABASE_URL from the Postgres credentials (env wins over envFrom's app-tracker-secrets).
+  # DJANGO_DATABASE_URL from the Postgres credentials (env wins over envFrom's job-hunter-web-secrets).
   - target:
       kind: Deployment
-      labelSelector: app.kubernetes.io/name=app-tracker
+      labelSelector: app.kubernetes.io/name=job-hunter-web
     patch: |-
       - op: add
         path: /spec/template/spec/containers/0/env
@@ -42,7 +41,7 @@ patches:
           argocd.argoproj.io/sync-wave: "2"
   - target:
       kind: Job
-      name: app-tracker-migrate
+      name: job-hunter-web-migrate
     patch: |-
       - op: add
         path: /spec/template/spec/containers/0/env
@@ -63,7 +62,7 @@ patches:
   # aren't before their pods exist (the PVC stays Pending until the web pod uses it - local-path binds on first use).
   - target:
       kind: (PersistentVolumeClaim|HorizontalPodAutoscaler|PodDisruptionBudget)
-      labelSelector: app.kubernetes.io/name=app-tracker
+      labelSelector: app.kubernetes.io/name=job-hunter-web
     patch: |-
       - op: add
         path: /metadata/annotations
@@ -73,7 +72,7 @@ patches:
   # Uploads on local-path (ReadWriteOnce): one web pod, replaced (not rolled) on updates.
   - target:
       kind: PersistentVolumeClaim
-      name: app-tracker-uploads
+      name: job-hunter-web-uploads
     patch: |-
       - op: replace
         path: /spec/accessModes
@@ -83,7 +82,7 @@ patches:
         value: local-path
   - target:
       kind: Deployment
-      name: app-tracker-web
+      name: job-hunter-web-web
     patch: |-
       - op: replace
         path: /spec/strategy
@@ -91,7 +90,7 @@ patches:
           type: Recreate
   - target:
       kind: HorizontalPodAutoscaler
-      name: app-tracker-web
+      name: job-hunter-web-web
     patch: |-
       - op: replace
         path: /spec/minReplicas
@@ -101,7 +100,7 @@ patches:
         value: 1
   - target:
       kind: HorizontalPodAutoscaler
-      name: app-tracker-(api|mcp)
+      name: job-hunter-web-(api|mcp)
     patch: |-
       - op: replace
         path: /spec/minReplicas
@@ -113,7 +112,7 @@ patches:
   # Traefik, HTTPS only (Traefik redirects HTTP).
   - target:
       kind: Ingress
-      name: app-tracker
+      name: job-hunter-web
     patch: |-
       - op: add
         path: /spec/ingressClassName
