@@ -2,16 +2,19 @@
 # Give an app its own ACL user in the shared Valkey instance, with a sealed password.
 # Run on the jumpbox, from ansible/, after the sealed-secrets and valkey Applications are up:
 #   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app
-#   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 \
+#   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 -e private_app=my-private-app \
 #     -e secret=app02-secrets -e password_key=REDIS_PASSWORD -e key_patterns='jobs:*,cache:*'
 #   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app -e reseal=true
 #
 # app           - the Valkey user name: lowercase letters, digits and single hyphens. It lands in this PUBLIC repo, so
 #                 use a neutral name (e.g. app01) for private apps.
 # app_namespace - the namespace the app runs in.
-# overlay       - optional: the app's cluster overlay in this repo, kubernetes/clusters/<cluster>/apps/<overlay>/. The
-#                 app's SealedSecret is written there. Leave it out for an app declared in another repo: the file then
-#                 goes to ansible/inventory/artifacts/ (git-ignored) for you to copy into that repo.
+# overlay       - for a public app: its cluster overlay in this repo, kubernetes/clusters/<cluster>/apps/<overlay>/.
+#                 The app's SealedSecret is written there.
+# private_app   - for a private app (instead of overlay): its folder in home-infra-private,
+#                 kubernetes/clusters/<cluster>/apps/<private_app>/. Private apps' Secrets live there, not in the app's own
+#                 source repo. The file is written to ansible/inventory/artifacts/ (git-ignored) for you to copy into
+#                 that folder; the name isn't written to this repo.
 # secret        - optional: name of the app's Secret. Default: valkey-<app>.
 # password_key  - optional: key of the password in the app's Secret. Default: password. The user name is in key username.
 # key_patterns  - optional, comma-separated: the keys the user may access. Default: <app>:*. Give them when the app's
@@ -37,6 +40,7 @@
     valkey_endpoint: "valkey-shared.{{ valkey_namespace }}.svc.cluster.local:6379"
     reseal: false
     overlay: ""
+    private_app: ""
     secret: "valkey-{{ app }}"
     password_key: password
     key_patterns: "{{ app }}:*"
@@ -79,14 +83,16 @@
           - app_namespace is defined
           - app_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
           - app_namespace != valkey_namespace
+          - (overlay | length > 0) != (private_app | length > 0)
           - overlay == '' or overlay is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+          - private_app == '' or private_app is match('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
           - secret is match('^[a-z0-9]([-.a-z0-9]{0,251}[a-z0-9])?$')
           - password_key is match('^[-._a-zA-Z0-9]+$')
           - password_key != 'username'
           - key_pattern_list | length > 0
           - key_pattern_list | select('match', '^[A-Za-z0-9_.:*-]+$') | list | length == key_pattern_list | length
         fail_msg: >-
-          Usage: -e app=<user> -e app_namespace=<namespace> [-e overlay=<folder>] [-e secret=<name>]
+          Usage: -e app=<user> -e app_namespace=<namespace> (-e overlay=<folder> | -e private_app=<folder>) [-e secret=<name>]
           [-e password_key=<key>] [-e key_patterns=<a:*,b:*>]. app: lowercase letters, digits and hyphens, starting
           with a letter, max 40 characters, not "default". app_namespace: a valid namespace name other than
           {{ valkey_namespace }}. password_key can't be "username". key_patterns: letters, digits and _ . : * -
@@ -220,6 +226,8 @@
           3. apps/{{ overlay }}/kustomization.yaml: add under resources (if not listed yet)
             - {{ secret }}-sealedsecret.yaml
           {% else %}
-          3. Copy {{ app_file | relpath(repo_root) }} into the app's repo and add it to its kustomization.yaml.
+          3. Copy {{ app_file | relpath(repo_root) }} into home-infra-private as
+            kubernetes/clusters/{{ cluster }}/apps/{{ private_app }}/{{ secret }}-sealedsecret.yaml
+            and add it under resources in the kustomization.yaml there.
           {% endif %}
           4. Commit and push. The app connects to {{ valkey_endpoint }} (cluster mode) as user {{ app }}.

@@ -997,16 +997,17 @@ The operator is pre-1.0 (API `valkey.io/v1alpha1`, "not ready for production use
    ```sh
    # app in this repo: its Secret goes into the cluster overlay apps/my-app/
    ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app-01 -e app_namespace=my-app -e overlay=my-app
-   # app in another repo, with its own Secret name, password key and key names
-   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 \
+   # private app (home-infra-private), with its own Secret name, password key and key names
+   ansible-playbook playbooks/k8s/valkey-seal-app.yml -e app=app02 -e app_namespace=ns2 -e private_app=my-private-app \
      -e secret=app02-secrets -e password_key=REDIS_PASSWORD -e key_patterns='jobs:*,cache:*'
    ```
 
    It generates a password (kept in `ansible/inventory/credentials/valkey-k8s-c01/<user>-password.txt`) and seals it
    twice, because a SealedSecret only decrypts in the namespace it was sealed for:
    - `platform/valkey/user-<user>-sealedsecret.yaml`: Secret `valkey-user-<user>` in `valkey`, key = user name;
-   - the app's Secret (default `valkey-<user>`; keys `username`, `password`): in the overlay, or without `overlay=`
-     in `ansible/inventory/artifacts/`, to copy into the other repo.
+   - the app's Secret (default `valkey-<user>`; keys `username`, `password`): in the overlay (`overlay=`). For a
+     private app (`private_app=`) it is written to `ansible/inventory/artifacts/`, to copy into
+     `home-infra-private` at `kubernetes/clusters/<cluster>/apps/<app>/` – not into the app's own source repo.
 2. Do what it prints: add the files to their `kustomization.yaml`, add the user to `spec.acl.users` in
    `valkeycluster.yaml`, commit, push.
 3. Point the app at the endpoint with that user. By default it may only use keys starting with `<user>:`; give
