@@ -1,4 +1,6 @@
-# Argo CD UI/API via Traefik: https://<traefik-ip>/argocd (HTTPS only; Traefik redirects HTTP).
+# Argo CD UI/API via Traefik: https://argocd.home.daveri.ch (HTTPS only; Traefik redirects HTTP).
+# DNS: *.home.daveri.ch -> 192.168.1.205 (Traefik). Certificate: the wildcard *.home.daveri.ch is Traefik's default
+# (platform/traefik, README "Public hostnames and certificates"), so tls lists the host without a secretName.
 # A plain Ingress (not a Traefik IngressRoute), so this app doesn't depend on Traefik's CRDs.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -9,10 +11,14 @@ metadata:
     traefik.ingress.kubernetes.io/router.tls: "true"
 spec:
   ingressClassName: traefik
+  tls:
+    - hosts:
+        - argocd.home.daveri.ch
   rules:
-    - http:
+    - host: argocd.home.daveri.ch
+      http:
         paths:
-          - path: /argocd
+          - path: /
             pathType: Prefix
             backend:
               service:

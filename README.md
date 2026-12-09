@@ -580,7 +580,7 @@ changes to chart-based features are patches on the rendered resources (see `clus
 
 | Component | Version | Notes |
 |---|---|---|
-| Argo CD | v3.6.4 (upstream `install.yaml`, non-HA) | `https://192.168.1.205/argocd`, manages itself |
+| Argo CD | v3.6.4 (upstream `install.yaml`, non-HA) | `https://argocd.home.daveri.ch`, manages itself |
 | Traefik | Helm chart 43.0.0 / Traefik v3.8.0 | LoadBalancer `192.168.1.205` (MetalLB pool `traefik`), HTTP→HTTPS redirect, default IngressClass, 2 replicas on the workers |
 | local-path-provisioner | v0.0.37 (upstream manifest) | Default StorageClass `local-path`: volumes as folders under `/opt/local-path-provisioner` on a worker |
 | cert-manager | Helm chart v1.21.3 | Cluster CA (ClusterIssuer `k8s-c01-ca`) and automatically renewed certificates |
@@ -675,8 +675,8 @@ Pull before committing on either machine (`git pull --rebase`), since you commit
 
 | | URL | Login |
 |---|---|---|
-| Argo CD UI | `https://192.168.1.205/argocd` | `admin` / initial password below |
-| Argo CD CLI | `argocd login 192.168.1.205 --grpc-web --grpc-web-root-path /argocd --insecure` | same |
+| Argo CD UI | `https://argocd.home.daveri.ch` | `admin` / initial password below |
+| Argo CD CLI | `argocd login argocd.home.daveri.ch --grpc-web` | same |
 | Traefik dashboard | `https://192.168.1.205/traefik-dashboard` | `admin` / password in `ansible/inventory/credentials/traefik-dashboard-k8s-c01.txt` (jumpbox) |
 | Argo Workflows UI | `https://192.168.1.205/workflows/` | `Bearer <token>` – see [Argo Workflows](#argo-workflows) |
 

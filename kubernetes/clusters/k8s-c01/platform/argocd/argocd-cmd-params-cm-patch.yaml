@@ -1,4 +1,4 @@
-# Serve the Argo CD UI/API at https://<traefik-ip>/argocd behind Traefik.
+# Argo CD server settings: behind Traefik at https://argocd.home.daveri.ch (ingress.yaml).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,9 +6,6 @@ metadata:
 data:
   # TLS is terminated by Traefik; argocd-server speaks plain HTTP inside the cluster.
   server.insecure: "true"
-  # UI and API live under /argocd instead of /.
-  server.rootpath: /argocd
-  server.basehref: /argocd
   # Applications may also live in these namespaces ("Applications in any namespace"); only projects that list the
   # namespace in sourceNamespaces can be used from there (see appprojects.yaml). Read at startup: after changing it,
   # kubectl -n argocd rollout restart statefulset/argocd-application-controller deploy/argocd-server deploy/argocd-notifications-controller

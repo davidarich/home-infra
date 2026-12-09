@@ -1,0 +1,7 @@
+# External URL of Argo CD (ingress.yaml), used for SSO redirects and notification links.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+data:
+  url: https://argocd.home.daveri.ch

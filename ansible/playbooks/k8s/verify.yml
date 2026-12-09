@@ -186,7 +186,8 @@
             [ "$code" = "$3" ] || { echo "  $1: expected $3 from $2"; rc=1; }
           }
           if [ -n "$traefik" ]; then
-            check "Argo CD UI" "https://$traefik/argocd/" 200 -k   # Traefik's default certificate is self-signed
+            argocd=$({{ kubectl }} -n argocd get ingress argocd-server -o jsonpath='{.spec.rules[0].host}')
+            check "Argo CD UI" "https://$argocd/" 200 --resolve "$argocd:443:$traefik"   # wildcard certificate, verified
             check "Argo Workflows UI" "https://$traefik/workflows/" 200 -k
           else
             echo "  no Traefik LoadBalancer IP"; rc=1

@@ -369,12 +369,17 @@
         mode: "0644"
 
     # --- Summary --------------------------------------------------------------------------------------
+    - name: Read the Argo CD hostname
+      ansible.builtin.command: "{{ kubectl }} -n argocd get ingress argocd-server -o jsonpath={.spec.rules[0].host}"
+      register: bootstrap_argocd_host
+      changed_when: false
+
     - name: Summary
       ansible.builtin.debug:
         msg:
-          - "Argo CD UI:        https://{{ bootstrap_traefik_ip.stdout }}/argocd   (self-signed certificate)"
+          - "Argo CD UI:        https://{{ bootstrap_argocd_host.stdout }}"
           - "  user admin, initial password: kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d"
-          - "  CLI login:       argocd login {{ bootstrap_traefik_ip.stdout }} --grpc-web --grpc-web-root-path /argocd --insecure --username admin"
+          - "  CLI login:       argocd login {{ bootstrap_argocd_host.stdout }} --grpc-web --username admin"
           - "  then change it (argocd account update-password) and delete the secret (kubectl -n argocd delete secret argocd-initial-admin-secret)"
           - "Traefik dashboard: https://{{ bootstrap_traefik_ip.stdout }}/traefik-dashboard"
           - "  user {{ dashboard_user }}, password in {{ dashboard_password_file }}"
