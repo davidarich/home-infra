@@ -32,7 +32,8 @@ configMapGenerator:
   - name: job-hunter-web-config
     behavior: merge
     literals:
-      - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost
+      # job-hunter-web-api: the API's Service, which other apps calls inside the cluster.
+      - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost,job-hunter-web-api
       - DJANGO_OAUTH_ISSUER=https://job-hunter.home.daveri.ch
       - DJANGO_MCP_RESOURCE_URL=https://job-hunter-mcp.home.daveri.ch/mcp
       # Also send the login cookie to the hosts under this one: other apps' web pages
