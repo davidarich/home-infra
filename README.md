@@ -1169,17 +1169,20 @@ sealed into the repo.
 default certificate (`TLSStore default` in `kubernetes/clusters/k8s-c01/platform/traefik/default-tls.yaml`, Secret
 `wildcard-home-tls` in the namespace `traefik`), so an Ingress only lists its hosts under `tls:` - with no `secretName` -
 and a new subdomain needs nothing but a name: the DNS record `*.home` -> `192.168.1.205` (Traefik) covers all of them.
-The wildcard covers one label: `app.home.daveri.ch`, not `a.app.home.daveri.ch`.
+The wildcard covers one label: `app.home.daveri.ch`, not `a.app.home.daveri.ch`. The same certificate therefore also
+names `*.job-hunter.home.daveri.ch`, for subdomains of `job-hunter.home.daveri.ch`. Because its TXT record sits under
+`job-hunter.home`, the `*.home` DNS record no longer answers for that name or those below it, so they have A records of
+their own: `job-hunter.home` and `*.job-hunter.home` -> `192.168.1.205`.
 
 ```sh
 # Jumpbox, from ~/home-infra/ansible
 ansible-playbook playbooks/k8s/tls-seal-cert.yml -e dir=platform/traefik -e app_namespace=traefik \
-  -e secret=wildcard-home-tls -e 'domains=*.home.daveri.ch'
+  -e secret=wildcard-home-tls -e 'domains=*.home.daveri.ch,*.job-hunter.home.daveri.ch'
 # No certificate yet, or it expires within 30 days: it stops and says to run
 #   bash inventory/credentials/letsencrypt/certbot-home.daveri.ch.sh
-# (as ansible - not with sudo, which would put the certificate in /etc/letsencrypt). certbot shows ONE TXT record,
-# _acme-challenge.home, to add at domains.ch (at a renewal: change the value of the record that stays there) and
-# waits; wait a minute, confirm. Run the playbook again: it seals the certificate into
+# (as ansible - not with sudo, which would put the certificate in /etc/letsencrypt). certbot shows up to two TXT records,
+# _acme-challenge.home and _acme-challenge.job-hunter.home, to add at domains.ch (at a renewal: change the values of the
+# records that stay there) and waits; wait a minute, confirm. Run the playbook again: it seals the certificate into
 # kubernetes/clusters/k8s-c01/platform/traefik/wildcard-home-tls-sealedsecret.yaml. First time: uncomment that file in
 # the kustomization.yaml next to it. Commit and push; Traefik picks the new certificate up on its own.
 ```

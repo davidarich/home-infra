@@ -1,6 +1,6 @@
-# Traefik's default certificate: the wildcard *.home.daveri.ch (Let's Encrypt, renewed by hand), so every Ingress under
-# home.daveri.ch is served with it - list its hosts under tls: in the Ingress, without a secretName. No per-app
-# certificate and no copy of the Secret per namespace.
+# Traefik's default certificate: the wildcards *.home.daveri.ch and *.job-hunter.home.daveri.ch (Let's Encrypt, renewed
+# by hand; a wildcard covers one label), so every Ingress under those is served with it - list its hosts under tls: in the
+# Ingress, without a secretName. No per-app certificate and no copy of the Secret per namespace.
 # The Secret wildcard-home-tls is sealed by ansible/playbooks/k8s/tls-seal-cert.yml (README "Public hostnames and
 # certificates"). Until it exists Traefik keeps its self-signed default certificate.
 apiVersion: traefik.io/v1alpha1
