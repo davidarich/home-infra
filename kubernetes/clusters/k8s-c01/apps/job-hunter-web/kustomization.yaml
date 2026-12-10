@@ -13,7 +13,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: job-hunter
 resources:
-  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=9579bbf61167d14967d62642064665cf7e89d951
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=37904ab78b1667584194b933447a3757eb0a44e1
   # DJANGO_SECRET_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
   - job-hunter-web-secrets-sealedsecret.yaml
 components:
@@ -21,13 +21,13 @@ components:
 images:
   - name: job-hunter-web
     newName: 192.168.1.209/job-hunter-web
-    newTag: 9579bbf
+    newTag: 37904ab
   - name: job-hunter-web-api
     newName: 192.168.1.209/job-hunter-web-api
-    newTag: 9579bbf
+    newTag: 37904ab
   - name: job-hunter-web-mcp
     newName: 192.168.1.209/job-hunter-web-mcp
-    newTag: 9579bbf
+    newTag: 37904ab
 configMapGenerator:
   - name: job-hunter-web-config
     behavior: merge
@@ -35,6 +35,9 @@ configMapGenerator:
       - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost
       - DJANGO_OAUTH_ISSUER=https://job-hunter.home.daveri.ch
       - DJANGO_MCP_RESOURCE_URL=https://job-hunter-mcp.home.daveri.ch/mcp
+      # Also send the login cookie to the hosts under this one: other apps' web pages
+      # share the login.
+      - DJANGO_SESSION_COOKIE_DOMAIN=job-hunter.home.daveri.ch
 patches:
   - target:
       kind: Ingress
