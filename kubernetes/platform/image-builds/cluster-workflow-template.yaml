@@ -30,19 +30,19 @@ spec:
       - name: image
         description: Image name in the registry, e.g. hello or tools/hello (pushed as <registry>/<image>:<tag>)
       - name: context
-        value: "."
+        value: '.'
         description: Build context, a directory relative to the repo root
       - name: dockerfile
         value: Dockerfile
         description: Dockerfile, relative to the context
       - name: target
-        value: ""
+        value: ''
         description: Dockerfile stage to build (multi-stage builds); empty = the last stage
       - name: branch
         value: main
         description: Branch to build; also pushed as a moving tag (/ replaced by -)
       - name: force
-        value: "false"
+        value: 'false'
         description: true = build even if the image for the current commit exists
       - name: registry
         valueFrom:
@@ -80,11 +80,11 @@ spec:
             template: check
         - - name: build
             template: build
-            when: "{{steps.check.outputs.parameters.build}} == true"
+            when: '{{steps.check.outputs.parameters.build}} == true'
             arguments:
               parameters:
                 - name: commit
-                  value: "{{steps.check.outputs.parameters.commit}}"
+                  value: '{{steps.check.outputs.parameters.commit}}'
 
     - name: check
       outputs:
@@ -102,19 +102,19 @@ spec:
           - name: HOME
             value: /tmp
           - name: REPO
-            value: "{{workflow.parameters.repo}}"
+            value: '{{workflow.parameters.repo}}'
           - name: IMAGE
-            value: "{{workflow.parameters.image}}"
+            value: '{{workflow.parameters.image}}'
           - name: CONTEXT
-            value: "{{workflow.parameters.context}}"
+            value: '{{workflow.parameters.context}}'
           - name: DOCKERFILE
-            value: "{{workflow.parameters.dockerfile}}"
+            value: '{{workflow.parameters.dockerfile}}'
           - name: BRANCH
-            value: "{{workflow.parameters.branch}}"
+            value: '{{workflow.parameters.branch}}'
           - name: FORCE
-            value: "{{workflow.parameters.force}}"
+            value: '{{workflow.parameters.force}}'
           - name: REGISTRY
-            value: "{{workflow.parameters.registry}}"
+            value: '{{workflow.parameters.registry}}'
         volumeMounts:
           - { name: github-app, mountPath: /github-app, readOnly: true }
           - { name: cluster-ca, mountPath: /cluster-ca, readOnly: true }
@@ -160,11 +160,11 @@ spec:
             - name: HOME
               value: /tmp
             - name: REPO
-              value: "{{workflow.parameters.repo}}"
+              value: '{{workflow.parameters.repo}}'
             - name: BRANCH
-              value: "{{workflow.parameters.branch}}"
+              value: '{{workflow.parameters.branch}}'
             - name: COMMIT
-              value: "{{inputs.parameters.commit}}"
+              value: '{{inputs.parameters.commit}}'
           volumeMounts:
             - { name: github-app, mountPath: /github-app, readOnly: true }
             - { name: scripts, mountPath: /scripts, readOnly: true }
@@ -178,21 +178,21 @@ spec:
         command: [sh, /scripts/build.sh]
         env:
           - name: REPO
-            value: "{{workflow.parameters.repo}}"
+            value: '{{workflow.parameters.repo}}'
           - name: IMAGE
-            value: "{{workflow.parameters.image}}"
+            value: '{{workflow.parameters.image}}'
           - name: CONTEXT
-            value: "{{workflow.parameters.context}}"
+            value: '{{workflow.parameters.context}}'
           - name: DOCKERFILE
-            value: "{{workflow.parameters.dockerfile}}"
+            value: '{{workflow.parameters.dockerfile}}'
           - name: BRANCH
-            value: "{{workflow.parameters.branch}}"
+            value: '{{workflow.parameters.branch}}'
           - name: REGISTRY
-            value: "{{workflow.parameters.registry}}"
+            value: '{{workflow.parameters.registry}}'
           - name: TARGET
-            value: "{{workflow.parameters.target}}"
+            value: '{{workflow.parameters.target}}'
           - name: COMMIT
-            value: "{{inputs.parameters.commit}}"
+            value: '{{inputs.parameters.commit}}'
           - name: DOCKER_CONFIG # push login (registry user "ci")
             value: /registry-ci
         volumeMounts:
@@ -200,7 +200,10 @@ spec:
           - { name: registry-ci, mountPath: /registry-ci, readOnly: true }
           - { name: cluster-ca, mountPath: /cluster-ca, readOnly: true }
           - { name: scripts, mountPath: /scripts, readOnly: true }
-          - { name: buildkit-state, mountPath: /home/user/.local/share/buildkit }
+          - {
+              name: buildkit-state,
+              mountPath: /home/user/.local/share/buildkit,
+            }
         securityContext:
           # Rootless BuildKit creates user namespaces, which the default seccomp/AppArmor profiles block.
           seccompProfile:
@@ -209,5 +212,5 @@ spec:
             type: Unconfined
           allowPrivilegeEscalation: true # newuidmap/newgidmap (setuid) map the build's user namespace
         resources:
-          requests: { cpu: 250m, memory: 512Mi }
+          requests: { cpu: 100m, memory: 512Mi }
           limits: { memory: 1536Mi }
