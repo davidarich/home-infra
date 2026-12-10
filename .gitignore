@@ -53,3 +53,6 @@ keys/
 # --- Kubernetes ---
 # Helm charts kustomize downloads when rendering locally with --enable-helm
 kubernetes/**/charts/
+
+# scratch folder
+.scratch
