@@ -13,7 +13,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: job-hunter
 resources:
-  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=10987a40ccda6985879dc0822994738a4a84e7c8
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=6b62d934a066f5043e666d8a635476f11209df9c
   # DJANGO_SECRET_KEY and DJANGO_S3_SECRET_ACCESS_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
   - job-hunter-web-secrets-sealedsecret.yaml
 components:
@@ -21,18 +21,18 @@ components:
 images:
   - name: job-hunter-web
     newName: 192.168.1.209/job-hunter-web
-    newTag: 10987a4
+    newTag: 6b62d93
   - name: job-hunter-web-api
     newName: 192.168.1.209/job-hunter-web-api
-    newTag: 10987a4
+    newTag: 6b62d93
   - name: job-hunter-web-mcp
     newName: 192.168.1.209/job-hunter-web-mcp
-    newTag: 10987a4
+    newTag: 6b62d93
 configMapGenerator:
   - name: job-hunter-web-config
     behavior: merge
     literals:
-      # job-hunter-web-api: the API's Service, which other apps calls inside the cluster.
+      # job-hunter-web-api: the API's Service, which other apps call inside the cluster.
       - DJANGO_ALLOWED_HOSTS=job-hunter.home.daveri.ch,job-hunter-mcp.home.daveri.ch,localhost,job-hunter-web-api
       - DJANGO_OAUTH_ISSUER=https://job-hunter.home.daveri.ch
       - DJANGO_MCP_RESOURCE_URL=https://job-hunter-mcp.home.daveri.ch/mcp
