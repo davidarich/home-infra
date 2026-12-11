@@ -1205,7 +1205,7 @@ pg-main, a database that later apps in `job-hunter` can share (see [PostgreSQL](
 | Piece | Where |
 |---|---|
 | Image builds: CronWorkflows `build-job-hunter-web`, `-api`, `-mcp` (Dockerfile targets web, api, mcp) | `kubernetes/apps/job-hunter-web-builds/` |
-| Homelab patches (Component): Postgres URL, migrate Job as an Argo CD sync hook, uploads on local-path (1 web pod), replicas, Traefik | `kubernetes/apps/job-hunter-web/` |
+| Homelab patches (Component): Postgres URL, migrate Job as an Argo CD sync hook, uploads in S3 (no volume), replicas, Traefik | `kubernetes/apps/job-hunter-web/` |
 | Base (the app repo's `kubernetes/` at one commit), images, hostnames, sealed `job-hunter-web-secrets` | `kubernetes/clusters/k8s-c01/apps/job-hunter-web/` |
 | Database role/credentials (`pg-job-hunter-web`, mirrored into `job-hunter`), the database `job_hunter` | `kubernetes/clusters/k8s-c01/platform/postgres/` |
 
@@ -1225,7 +1225,11 @@ short SHA as tag (`argo -n workflows list`, or `verify.yml`). Then set that comm
 runs the migrations (the sync hook) before it updates the pods.
 
 **First account:** `kubectl -n job-hunter exec -it deploy/job-hunter-web-web -- python manage.py createsuperuser`.
-Uploads (resumes, photos) are on a local-path volume on one worker, like Postgres without backups.
+Uploads (resumes, photos) are in the S3 bucket `job-hunter-web` at `http://192.168.1.72:9000` (access key ID `juicefs`; the
+settings `DJANGO_S3_*` are in the cluster overlay's ConfigMap). The secret key `DJANGO_S3_SECRET_ACCESS_KEY` is in the
+sealed `job-hunter-web-secrets`: write the value into
+`ansible/inventory/credentials/apps-k8s-c01/job-hunter/job-hunter-web-secrets/DJANGO_S3_SECRET_ACCESS_KEY.txt` (mode 0600), then
+`seal-app-secret.yml ... -e keys=DJANGO_SECRET_KEY,DJANGO_S3_SECRET_ACCESS_KEY -e reseal=true`.
 
 **Sharing the namespace:** the base's NetworkPolicy denies all ingress in `job-hunter` except to this app's pods
 (component web, api, mcp): a later app needs a NetworkPolicy of its own allowing its port.

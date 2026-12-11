@@ -13,21 +13,21 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: job-hunter
 resources:
-  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=d56eb0e63e668eca1e6d0279861a5f41d7acc7fd
-  # DJANGO_SECRET_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=10987a40ccda6985879dc0822994738a4a84e7c8
+  # DJANGO_SECRET_KEY and DJANGO_S3_SECRET_ACCESS_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
   - job-hunter-web-secrets-sealedsecret.yaml
 components:
   - ../../../../apps/job-hunter-web
 images:
   - name: job-hunter-web
     newName: 192.168.1.209/job-hunter-web
-    newTag: d56eb0e
+    newTag: 10987a4
   - name: job-hunter-web-api
     newName: 192.168.1.209/job-hunter-web-api
-    newTag: d56eb0e
+    newTag: 10987a4
   - name: job-hunter-web-mcp
     newName: 192.168.1.209/job-hunter-web-mcp
-    newTag: d56eb0e
+    newTag: 10987a4
 configMapGenerator:
   - name: job-hunter-web-config
     behavior: merge
@@ -39,6 +39,10 @@ configMapGenerator:
       # Also send the login cookie to the hosts under this one: other apps' web pages
       # share the login.
       - DJANGO_SESSION_COOKIE_DOMAIN=job-hunter.home.daveri.ch
+      # Uploads in S3-compatible storage (JuiceFS gateway on the LAN); the secret key is in job-hunter-web-secrets.
+      - DJANGO_S3_BUCKET=job-hunter-web
+      - DJANGO_S3_ENDPOINT_URL=http://192.168.1.72:9000
+      - DJANGO_S3_ACCESS_KEY_ID=juicefs
 patches:
   - target:
       kind: Ingress

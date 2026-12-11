@@ -8,7 +8,8 @@
 #   - Migrations: the migrate Job becomes an Argo CD Sync hook (wave 1), recreated and run once per sync; the
 #     Deployments and what depends on their pods (wave 2) are applied after it succeeded. A Job's pod template can't change, so a plain Job would
 #     block every image update.
-#   - Uploads: local-path is ReadWriteOnce, so one web replica with the Recreate strategy. api and mcp: 1-2 replicas.
+#   - Uploads: in S3-compatible storage (the app's components/s3, inlined: the uploads volume and PVC are removed; the
+#     endpoint, bucket and keys are in the cluster overlay). Web replicas: 1; api and mcp: 1-2.
 #   - Ingress: Traefik, HTTPS only (hostnames in the cluster overlay; the certificate is the wildcard default of Traefik, so no TLS Secret).
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
@@ -59,9 +60,9 @@ patches:
           argocd.argoproj.io/sync-wave: "1"
 
   # Wave 2, with the Deployments: Argo CD moves to the next wave only once the previous one is healthy, and these
-  # aren't before their pods exist (the PVC stays Pending until the web pod uses it - local-path binds on first use).
+  # aren't before their pods exist.
   - target:
-      kind: (PersistentVolumeClaim|HorizontalPodAutoscaler|PodDisruptionBudget)
+      kind: (HorizontalPodAutoscaler|PodDisruptionBudget)
       labelSelector: app.kubernetes.io/name=job-hunter-web
     patch: |-
       - op: add
@@ -69,25 +70,29 @@ patches:
         value:
           argocd.argoproj.io/sync-wave: "2"
 
-  # Uploads on local-path (ReadWriteOnce): one web pod, replaced (not rolled) on updates.
-  - target:
-      kind: PersistentVolumeClaim
-      name: job-hunter-web-uploads
-    patch: |-
-      - op: replace
-        path: /spec/accessModes
-        value: [ReadWriteOnce]
-      - op: add
-        path: /spec/storageClassName
-        value: local-path
-  - target:
+  # Uploads in S3 instead of on a volume (the app's components/s3): no uploads mount, no PVC.
+  - patch: |-
+      apiVersion: apps/v1
       kind: Deployment
-      name: job-hunter-web-web
-    patch: |-
-      - op: replace
-        path: /spec/strategy
-        value:
-          type: Recreate
+      metadata:
+        name: job-hunter-web-web
+      spec:
+        template:
+          spec:
+            containers:
+              - name: web
+                volumeMounts:
+                  - mountPath: /app/data/uploads
+                    $patch: delete
+            volumes:
+              - name: uploads
+                $patch: delete
+  - patch: |-
+      apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: job-hunter-web-uploads
+      $patch: delete
   - target:
       kind: HorizontalPodAutoscaler
       name: job-hunter-web-web
