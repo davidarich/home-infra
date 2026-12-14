@@ -57,4 +57,5 @@ spec:
           secret:
             name: valkey-user-app01
         # app01's key names are fixed in its code and don't start with the user name.
-        permissions: "~scrape:* ~run:* ~ratelimit:* ~robots:* &scrape:* &run:* &ratelimit:* &robots:* +@all -@admin -@dangerous"
+        # +info (read-only, but in @dangerous) lets it report memory use.
+        permissions: "~scrape:* ~run:* ~ratelimit:* ~robots:* &scrape:* &run:* &ratelimit:* &robots:* +@all -@admin -@dangerous +info"
