@@ -58,4 +58,4 @@ spec:
             name: valkey-user-app01
         # app01's key names are fixed in its code and don't start with the user name.
         # +info (read-only, but in @dangerous) lets it report memory use.
-        permissions: "~scrape:* ~run:* ~ratelimit:* ~robots:* ~cooldown:* &scrape:* &run:* &ratelimit:* &robots:* &cooldown:* +@all -@admin -@dangerous +info"
+        permissions: "~scrape:* ~run:* ~ratelimit:* ~robots:* ~cooldown:* ~worker:* &scrape:* &run:* &ratelimit:* &robots:* &cooldown:* +@all -@admin -@dangerous +info"
