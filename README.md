@@ -63,7 +63,7 @@ home-infra/
 └── kubernetes/                   # GitOps (Argo CD)
     ├── platform/                 # Reusable bases: argocd, traefik, cert-manager, trust-manager, sealed-secrets,
     │                             #   local-path-provisioner, zot, argo-workflows, image-builds, private-apps-access,
-    │                             #   public-apps-access, valkey, cloudnative-pg, postgres, reflector
+    │                             #   public-apps-access, valkey, cloudnative-pg, postgres, reflector, tailscale
     ├── apps/                     # Reusable bases of public applications: job-hunter-web (+ -builds)
     └── clusters/
         └── k8s-c01/
@@ -551,7 +551,7 @@ Everything that runs in a cluster on top of Kubespray's base is defined in `kube
 | Managed by | Components |
 |---|---|
 | Kubespray (`cluster.yml`) | Kubernetes, Calico, CoreDNS, nodelocaldns, kube-vip, MetalLB, metrics-server |
-| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, Valkey, CloudNativePG + PostgreSQL, Reflector, public apps, the private apps repo, and everything added under `kubernetes/` |
+| Argo CD (git) | Argo CD itself, Traefik, cert-manager, trust-manager, Sealed Secrets, local-path-provisioner, Zot, Argo Workflows, image builds, Valkey, CloudNativePG + PostgreSQL, Reflector, Tailscale operator, public apps, the private apps repo, and everything added under `kubernetes/` |
 
 Kubespray's own Argo CD add-on stays disabled – Argo CD manages its own installation from git.
 
@@ -1122,6 +1122,81 @@ an instance – with only 2 workers that means once the worker is rebuilt or a t
 replica, switches over, then updates the old primary. Major versions (19): a deliberate step – CloudNativePG supports an
 offline in-place `pg_upgrade` when the major version in `imageName` changes; take a `pg_dumpall` first while there are
 no backups.
+
+## Tailscale
+
+The [Tailscale Kubernetes operator](https://tailscale.com/kb/1236/kubernetes-operator) makes the Ingress hostnames
+(`*.home.daveri.ch`, e.g. job-hunter-web) reachable from your devices on the tailnet, wherever they are, without exposing
+them to the internet. Its `Connector` `k8s-c01-ingress` is a subnet router for **`192.168.1.205/32` only** (Traefik):
+the public DNS records already point at that private address, so tailnet devices use the same hostnames and the
+wildcard certificate, and the apps need no change (job-hunter-web's OAuth issuer and MCP URL stay valid). Nothing else
+on the LAN is routed.
+
+| Piece | Where |
+|---|---|
+| Operator (Helm chart, pinned), no `tailscale` IngressClass | `kubernetes/platform/tailscale/` |
+| Connector, sealed OAuth credentials (Secret `operator-oauth`) | `kubernetes/clusters/k8s-c01/platform/tailscale/` |
+
+**Not public:** no port forward to `192.168.1.205`, DNS points at a private address, and Funnel is off (the tailnet
+policy below grants no `funnel` attribute). **Limit:** Tailscale filters by IP and port, not hostname, so every host
+behind Traefik (Argo CD, Argo Workflows, the Traefik dashboard, ...) is reachable from the tailnet too, behind its own
+login.
+
+**Setting it up** (once):
+
+1. Tailscale admin console → Access controls: the tailnet policy below. It replaces the default allow-all rule:
+   your own devices reach each other on any port, members reach Traefik on 80/443 only, tagged devices nothing.
+
+   ```jsonc
+   {
+   	"tagOwners": {
+   		"tag:k8s-operator": [],
+   		"tag:k8s": ["tag:k8s-operator"],
+   	},
+   	"autoApprovers": {
+   		"routes": {
+   			"192.168.1.205/32": ["tag:k8s"],
+   		},
+   	},
+   	"grants": [
+   		{"src": ["autogroup:member"], "dst": ["autogroup:self"], "ip": ["*"]},
+   		{"src": ["autogroup:member"], "dst": ["192.168.1.205/32"], "ip": ["tcp:443", "tcp:80"]},
+   	],
+   	"ssh": [
+   		{"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot", "root"]},
+   	],
+   }
+   ```
+
+2. Settings → Trust credentials: an OAuth client with the scopes Devices › Core, Keys › Auth Keys and Services (all
+   write), tag `tag:k8s-operator`. The secret is shown once.
+3. DNS → Nameservers: `1.1.1.1` and `1.0.0.1`, "Restrict to domain" `home.daveri.ch` (split DNS). Some networks drop
+   DNS answers with private addresses; this way tailnet devices always get `192.168.1.205`.
+4. Devices accept subnet routes: on by default on Windows ("Use Tailscale subnets"), iOS and Android; on Linux
+   `tailscale set --accept-routes`.
+5. Seal the OAuth credentials (jumpbox, from `~/home-infra/ansible`; then commit and push):
+
+   ```sh
+   d=inventory/credentials/apps-k8s-c01/tailscale/operator-oauth
+   install -d -m 700 $d
+   read -rsp 'client id: ' v; printf '%s' "$v" > $d/client_id.txt; echo
+   read -rsp 'client secret: ' v; printf '%s' "$v" > $d/client_secret.txt; unset v; echo
+   chmod 600 $d/*.txt
+   ansible-playbook playbooks/k8s/seal-app-secret.yml -e dir=platform/tailscale -e app_namespace=tailscale \
+     -e secret=operator-oauth -e keys=client_id,client_secret
+   ```
+
+   To rotate the client: write the new values into the same files, add `-e reseal=true`, commit and push, then revoke
+   the old client.
+
+**Checking it:** `kubectl get connector k8s-c01-ingress` shows the route; in the admin console, Machines lists
+`k8s-c01-operator` and `k8s-c01-ingress` with `192.168.1.205/32` approved. With Tailscale on and away from the LAN
+(e.g. a phone on mobile data), `https://job-hunter.home.daveri.ch` loads; with Tailscale off, it times out.
+
+**Removing it:** delete `kubernetes/clusters/k8s-c01/applications/tailscale.yaml`, push; the operator removes its
+devices from the tailnet (remove any left over under Machines), then revoke the OAuth client.
+
+**Upgrades:** bump the chart version in `kubernetes/platform/tailscale/kustomization.yaml`, commit, push.
 
 ## Applications
 
