@@ -13,7 +13,7 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: job-hunter
 resources:
-  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=88bb3af8a63b1f3ec8a8ab331c8c8f5e29b2e028
+  - https://github.com/davidarich/job-hunter-web//kubernetes?ref=7da05a80521eb99f411e772b5ba496b62b69ed97
   # DJANGO_SECRET_KEY and DJANGO_S3_SECRET_ACCESS_KEY, sealed by ansible/playbooks/k8s/seal-app-secret.yml (README "job-hunter-web"); add it once it exists:
   - job-hunter-web-secrets-sealedsecret.yaml
 components:
@@ -21,13 +21,13 @@ components:
 images:
   - name: job-hunter-web
     newName: 192.168.1.209/job-hunter-web
-    newTag: 88bb3af
+    newTag: 7da05a8
   - name: job-hunter-web-api
     newName: 192.168.1.209/job-hunter-web-api
-    newTag: 88bb3af
+    newTag: 7da05a8
   - name: job-hunter-web-mcp
     newName: 192.168.1.209/job-hunter-web-mcp
-    newTag: 88bb3af
+    newTag: 7da05a8
 configMapGenerator:
   - name: job-hunter-web-config
     behavior: merge
