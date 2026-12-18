@@ -1,0 +1,18 @@
+# Tailscale Kubernetes operator base: namespace + the operator's Helm chart, pinned, with values shared by every cluster.
+# Used by kubernetes/clusters/<cluster>/platform/tailscale, which adds the sealed OAuth credentials (Secret
+# operator-oauth) and what the cluster exposes to the tailnet (Connector).
+# Needs Helm support in Kustomize builds (--enable-helm; set for Argo CD in platform/argocd).
+# Upgrade: bump the chart version, commit, push.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: tailscale
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: tailscale-operator
+    repo: https://pkgs.tailscale.com/helmcharts
+    version: 1.106.6 # operator v1.106.6
+    releaseName: tailscale-operator
+    namespace: tailscale
+    includeCRDs: true
+    valuesFile: values.yaml

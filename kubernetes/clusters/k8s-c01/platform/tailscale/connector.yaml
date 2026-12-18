@@ -1,0 +1,21 @@
+# Subnet router for the tailnet: advertises only Traefik's address 192.168.1.205/32 (MetalLB, platform/traefik), so
+# tailnet devices reach the Ingress hostnames (*.home.daveri.ch, whose public DNS records point at .205) from
+# anywhere, with the same names and the wildcard certificate. Nothing else on the LAN is routed.
+#
+# The tailnet policy (README "Tailscale") approves this route automatically (autoApprovers, tag:k8s) and allows
+# members only tcp:443 and tcp:80 to it. No Funnel: nothing is reachable from the public internet.
+# Tailscale filters by IP and port, not hostname: every host behind Traefik is reachable from the tailnet.
+apiVersion: tailscale.com/v1alpha1
+kind: Connector
+metadata:
+  name: k8s-c01-ingress
+  annotations:
+    # Synced together with the operator's CRDs on a fresh cluster.
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true
+spec:
+  hostname: k8s-c01-ingress
+  tags:
+    - tag:k8s
+  subnetRouter:
+    advertiseRoutes:
+      - 192.168.1.205/32

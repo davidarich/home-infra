@@ -1,0 +1,15 @@
+# Tailscale operator values shared by every cluster (chart tailscale-operator 1.106.6).
+# Only differences from the chart defaults. Chart defaults already provide: the CRDs, the operator tagged
+# tag:k8s-operator (the tag of its OAuth client), proxies tagged tag:k8s.
+#
+# OAuth credentials: no oauth block here, so the chart reads the Secret operator-oauth (keys client_id, client_secret),
+# sealed into the cluster overlay by ansible/playbooks/k8s/seal-app-secret.yml (README "Tailscale").
+
+operatorConfig:
+  # Device name on the tailnet; a cluster overlay could patch it, one name per cluster.
+  hostname: k8s-c01-operator
+
+# No IngressClass "tailscale": the cluster reaches the tailnet only through the cluster overlay's Connector, never
+# through an Ingress that a manifest could add by mistake.
+ingressClass:
+  enabled: false

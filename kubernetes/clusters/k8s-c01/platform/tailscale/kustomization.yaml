@@ -1,0 +1,10 @@
+# Tailscale operator for k8s-c01: the shared platform base, its OAuth credentials and the subnet router to Traefik.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# No namespace here: the Connector is cluster-scoped (the base and the SealedSecret carry their own namespace).
+resources:
+  - ../../../../platform/tailscale
+  - connector.yaml
+  # client_id and client_secret of the Tailscale OAuth client (tag:k8s-operator), sealed by
+  # ansible/playbooks/k8s/seal-app-secret.yml -e dir=platform/tailscale ... (README "Tailscale"):
+  - operator-oauth-sealedsecret.yaml
